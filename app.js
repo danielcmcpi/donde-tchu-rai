@@ -15,6 +15,7 @@
   const THEMES = ['light', 'dark', 'sepia'];
   const THEME_COLORS = { light: '#E4E6E1', dark: '#121821', sepia: '#E7DEC7' };
   const THEME_LABELS = { light: 'CLARO', dark: 'ESCURO', sepia: 'SÉPIA' };
+  const VALID_TABS = ['hud', 'interview', 'reader', 'sources', 'videos', 'report'];
 
   const CURATED_VIDEOS = [
     {
@@ -49,6 +50,7 @@
     token: '',
     theme: 'dark',
     readerSize: 18,
+    activeTab: 'hud',
     settings: { dailyGoalMin: 30, currentWeek: 1, theme: 'dark' },
     sources: [],
     marks: { highlights: [], focusTerms: [] },
@@ -57,6 +59,13 @@
     activeDocId: null,
     readerLang: 'en',
     readerMode: 'dict',
+    // Modo leitura paginado
+    bookOpen: false,
+    bookPage: 0,
+    bookTotalPages: 1,
+    bookStride: 0,
+    suppressClickUntil: 0,
+    // Dicionário
     dictCache: {},
     activeDictEntry: null,
     // Entrevista
@@ -151,12 +160,17 @@
     if (meta) meta.setAttribute('content', THEME_COLORS[state.theme]);
     const btn = $('hud-theme-btn');
     if (btn) btn.textContent = THEME_LABELS[state.theme];
+    const bBtn = $('book-theme-btn');
+    if (bBtn) bBtn.textContent = THEME_LABELS[state.theme];
   }
 
   function applyReaderSize(size) {
     state.readerSize = Math.max(14, Math.min(30, size));
     document.documentElement.style.setProperty('--reader-size', state.readerSize + 'px');
     localStorage.setItem(STORAGE_KEYS.readerSize, String(state.readerSize));
+    if (state.bookOpen) {
+      requestAnimationFrame(() => layoutBookPages(true));
+    }
   }
 
   function formatMMSS(sec) {
@@ -174,6 +188,57 @@
     if (className) node.className = className;
     node.textContent = text;
     return node;
+  }
+
+  /* ==================== HISTÓRICO DE NAVEGAÇÃO (VOLTAR NATIVO) ==================== */
+  function buildHash(nav) {
+    if (nav.dictOpen) {
+      return '#' + nav.tab + (nav.bookOpen ? '-book' : '') + '-dict';
+    }
+    if (nav.bookOpen) return '#reader-book';
+    return '#' + nav.tab;
+  }
+
+  function pushNavState(next) {
+    const cur = history.state;
+    if (
+      cur && cur.dtr &&
+      cur.tab === next.tab &&
+      Boolean(cur.bookOpen) === Boolean(next.bookOpen) &&
+      Boolean(cur.dictOpen) === Boolean(next.dictOpen)
+    ) {
+      return;
+    }
+    history.pushState({ dtr: true, tab: next.tab, bookOpen: Boolean(next.bookOpen), dictOpen: Boolean(next.dictOpen) }, '', buildHash(next));
+  }
+
+  function replaceNavState(next) {
+    history.replaceState({ dtr: true, tab: next.tab, bookOpen: Boolean(next.bookOpen), dictOpen: Boolean(next.dictOpen) }, '', buildHash(next));
+  }
+
+  function handlePopState(event) {
+    if (!state.token || $('auth-screen').hidden === false) {
+      return;
+    }
+    const st = event.state;
+    if (!st || !st.dtr) {
+      return;
+    }
+    const targetTab = VALID_TABS.includes(st.tab) ? st.tab : 'hud';
+    const wantBook = Boolean(st.bookOpen) && targetTab === 'reader' && Boolean(getActiveDoc());
+    const wantDict = Boolean(st.dictOpen) && Boolean(state.activeDictEntry);
+
+    applyTabUI(targetTab);
+
+    if (wantBook && !state.bookOpen) {
+      openBookModeUI();
+    } else if (!wantBook && state.bookOpen) {
+      closeBookModeUI();
+    }
+
+    if (!wantDict) {
+      closeDictPopoverUI();
+    }
   }
 
   /* ==================== API PROXY (APPS SCRIPT) ==================== */
@@ -207,6 +272,8 @@
 
   /* ==================== AUTENTICAÇÃO E PÂNICO ==================== */
   function showAuth(msg) {
+    closeBookModeUI();
+    closeDictPopoverUI();
     $('app-shell').hidden = true;
     $('auth-screen').hidden = false;
     $('auth-pin').value = '';
@@ -276,7 +343,8 @@
     stopRecording(true);
     stopSpeaking();
     stopTimer();
-    closeDictPopover();
+    closeBookModeUI();
+    closeDictPopoverUI();
 
     if (state.lastObjectUrl) {
       URL.revokeObjectURL(state.lastObjectUrl);
@@ -322,12 +390,15 @@
     }
 
     clearReaderView();
+    history.replaceState({ dtr: false }, '', '#auth');
     showAuth(msg || 'Sessão encerrada e cache local limpo.');
   }
 
   async function enterApp() {
     $('auth-screen').hidden = true;
     $('app-shell').hidden = false;
+    applyTabUI('hud');
+    replaceNavState({ tab: 'hud', bookOpen: false, dictOpen: false });
     try {
       const data = await apiCall('bootstrap');
       state.settings = data.settings || state.settings;
@@ -370,17 +441,26 @@
   }
 
   /* ==================== RENDERIZAÇÃO GERAL ==================== */
-  function switchTab(tabName) {
+  function applyTabUI(tabName) {
+    state.activeTab = tabName;
     document.querySelectorAll('.tab-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === tabName);
     });
     document.querySelectorAll('.tab-panel').forEach((p) => {
       p.hidden = p.id !== 'tab-' + tabName;
     });
-    closeDictPopover();
     window.scrollTo({ top: 0 });
     if (tabName === 'report') refreshReport();
     if (tabName === 'reader' && !state.readerTexts.length) loadReaderList(true);
+  }
+
+  function switchTab(tabName) {
+    if (!VALID_TABS.includes(tabName)) return;
+    if (state.activeTab === tabName && !state.bookOpen && $('dict-popover').hidden) return;
+    closeDictPopoverUI();
+    if (state.bookOpen) closeBookModeUI();
+    applyTabUI(tabName);
+    pushNavState({ tab: tabName, bookOpen: false, dictOpen: false });
   }
 
   function renderAll() {
@@ -510,12 +590,17 @@
     }
   }
 
-  /* ==================== LEITOR ESTILO KINDLE ==================== */
+  /* ==================== LEITOR ==================== */
+  function getActiveDoc() {
+    return state.readerTexts.find((d) => d.id === state.activeDocId) || null;
+  }
+
   function clearReaderView() {
     $('rd-title').textContent = 'Nenhum texto aberto';
     clearChildren($('rd-keyterms'));
     clearChildren($('rd-body-en'));
     clearChildren($('rd-body-pt'));
+    clearChildren($('book-columns'));
     $('rd-pt-wrap').hidden = true;
     clearChildren($('rd-doc-select'));
   }
@@ -544,6 +629,7 @@
       const data = await apiCall('reader_generate', { topic, level });
       state.readerTexts.unshift(data.text);
       state.activeDocId = data.text.id;
+      state.bookPage = 0;
       renderReaderSelect();
       renderActiveDoc();
       showToast('Novo texto de estudo gerado e salvo.');
@@ -572,7 +658,7 @@
   }
 
   function renderActiveDoc() {
-    const doc = state.readerTexts.find((d) => d.id === state.activeDocId);
+    const doc = getActiveDoc();
     const enBox = $('rd-body-en');
     const ptBox = $('rd-body-pt');
     const ktBox = $('rd-keyterms');
@@ -584,6 +670,7 @@
       $('rd-title').textContent = 'Nenhum texto aberto';
       enBox.appendChild(elText('p', 'Gere um texto acima para começar a leitura.', 'hint'));
       $('rd-pt-wrap').hidden = true;
+      if (state.bookOpen) closeBookModeUI();
       return;
     }
 
@@ -621,6 +708,10 @@
 
     updateReaderLangUI();
     updateReaderModeUI();
+
+    if (state.bookOpen) {
+      renderBookContent(true);
+    }
   }
 
   function appendDictionarySpans(parent, paragraph) {
@@ -698,7 +789,10 @@
       span.classList.add('rw-holding');
       holdTimer = setTimeout(() => {
         span.classList.remove('rw-holding');
-        if (!moved) lookupWord(span.dataset.word, span.dataset.sent);
+        if (!moved) {
+          state.suppressClickUntil = Date.now() + 450;
+          lookupWord(span.dataset.word, span.dataset.sent);
+        }
       }, 400);
     });
 
@@ -713,6 +807,7 @@
     span.addEventListener('pointercancel', cancel);
     span.addEventListener('click', (e) => {
       if (state.readerMode !== 'dict') return;
+      if (Date.now() < state.suppressClickUntil) return;
       if (e.pointerType === 'mouse' || e.detail === 1) {
         lookupWord(span.dataset.word, span.dataset.sent);
       }
@@ -720,9 +815,9 @@
   }
 
   function updateReaderLangUI() {
-    $('rd-lang-en').classList.toggle('active-opt', state.readerLang === 'en');
-    $('rd-lang-pt').classList.toggle('active-opt', state.readerLang === 'pt');
-    $('rd-lang-both').classList.toggle('active-opt', state.readerLang === 'both');
+    ['rd-lang-en', 'book-lang-en'].forEach((id) => $(id).classList.toggle('active-opt', state.readerLang === 'en'));
+    ['rd-lang-pt', 'book-lang-pt'].forEach((id) => $(id).classList.toggle('active-opt', state.readerLang === 'pt'));
+    ['rd-lang-both', 'book-lang-both'].forEach((id) => $(id).classList.toggle('active-opt', state.readerLang === 'both'));
 
     $('rd-body-en').hidden = state.readerLang === 'pt';
     $('rd-pt-wrap').hidden = state.readerLang === 'en';
@@ -730,26 +825,226 @@
 
   function updateReaderModeUI() {
     const isDict = state.readerMode === 'dict';
-    $('rd-mode-dict').classList.toggle('active-opt', isDict);
-    $('rd-mode-hl').classList.toggle('active-opt', !isDict);
+    ['rd-mode-dict', 'book-mode-dict'].forEach((id) => $(id).classList.toggle('active-opt', isDict));
+    ['rd-mode-hl', 'book-mode-hl'].forEach((id) => $(id).classList.toggle('active-opt', !isDict));
     $('rd-hl-btn').hidden = isDict;
+    $('book-hl-btn').hidden = isDict;
+
     $('rd-body-en').classList.toggle('mode-dict', isDict);
     $('rd-body-en').classList.toggle('mode-hl', !isDict);
+    $('book-columns').classList.toggle('mode-dict', isDict);
+    $('book-columns').classList.toggle('mode-hl', !isDict);
+
     $('rd-meta').textContent = isDict
       ? 'Modo Dicionário: segure em uma palavra no celular (ou clique no PC) para traduzir no contexto.'
       : 'Modo Grifar: selecione um trecho normalmente e toque em "Grifar seleção".';
   }
 
+  /* ==================== MODO LEITURA PAGINADO ==================== */
+  function openBookMode() {
+    if (!getActiveDoc()) {
+      showToast('Gere ou selecione um texto antes de abrir o modo leitura.');
+      return;
+    }
+    state.bookPage = 0;
+    openBookModeUI();
+    pushNavState({ tab: 'reader', bookOpen: true, dictOpen: false });
+  }
+
+  function openBookModeUI() {
+    const doc = getActiveDoc();
+    if (!doc) return;
+    state.bookOpen = true;
+    document.body.classList.add('book-open');
+    $('book-overlay').hidden = false;
+    $('book-doc-title-mini').textContent = doc.title;
+    renderBookContent(false);
+  }
+
+  function requestCloseBookMode() {
+    if (history.state && history.state.dtr && history.state.dictOpen) {
+      closeDictPopoverUI();
+      history.go(-2);
+      return;
+    }
+    if (history.state && history.state.dtr && history.state.bookOpen) {
+      history.back();
+      return;
+    }
+    closeBookModeUI();
+  }
+
+  function closeBookModeUI() {
+    state.bookOpen = false;
+    document.body.classList.remove('book-open');
+    $('book-overlay').hidden = true;
+  }
+
+  function renderBookContent(keepRatio) {
+    const doc = getActiveDoc();
+    const cols = $('book-columns');
+    clearChildren(cols);
+    if (!doc) return;
+
+    cols.appendChild(elText('h3', doc.title, 'book-col-title'));
+
+    const docHighlights = (state.marks.highlights || [])
+      .filter((h) => h.docId === doc.id && h.text)
+      .map((h) => h.text);
+
+    if (state.readerLang === 'en' || state.readerLang === 'both') {
+      const enParas = String(doc.englishText || '').split(/\n+/).filter(Boolean);
+      enParas.forEach((pText) => {
+        const p = document.createElement('p');
+        if (state.readerMode === 'dict') {
+          appendDictionarySpans(p, pText);
+        } else {
+          appendHighlightedText(p, pText, docHighlights);
+        }
+        cols.appendChild(p);
+      });
+    }
+
+    if (state.readerLang === 'both') {
+      const div = document.createElement('div');
+      div.className = 'book-pt-divider';
+      div.appendChild(elText('span', 'TRADUÇÃO COMPLETA (PT-BR)', 'badge badge-gold'));
+      cols.appendChild(div);
+    }
+
+    if (state.readerLang === 'pt' || state.readerLang === 'both') {
+      const ptParas = String(doc.portugueseTranslation || '').split(/\n+/).filter(Boolean);
+      ptParas.forEach((ptText) => {
+        cols.appendChild(elText('p', ptText));
+      });
+    }
+
+    updateReaderLangUI();
+    updateReaderModeUI();
+    requestAnimationFrame(() => layoutBookPages(keepRatio));
+  }
+
+  function layoutBookPages(keepRatio) {
+    if (!state.bookOpen) return;
+    const vp = $('book-viewport');
+    const cols = $('book-columns');
+    const w = Math.floor(vp.getBoundingClientRect().width);
+    const h = Math.floor(vp.getBoundingClientRect().height);
+    if (w < 80 || h < 80) return;
+
+    const oldRatio = state.bookTotalPages > 1 ? state.bookPage / (state.bookTotalPages - 1) : 0;
+    const gap = window.innerWidth <= 640 ? 24 : 36;
+
+    cols.style.transition = 'none';
+    cols.style.width = w + 'px';
+    cols.style.height = h + 'px';
+    cols.style.columnWidth = w + 'px';
+    cols.style.columnGap = gap + 'px';
+    cols.style.transform = 'translateX(0px)';
+    vp.scrollLeft = 0;
+
+    const totalScroll = cols.scrollWidth;
+    const stride = w + gap;
+    const total = Math.max(1, Math.ceil((totalScroll - 6) / stride));
+
+    state.bookStride = stride;
+    state.bookTotalPages = total;
+
+    const nextPage = keepRatio
+      ? Math.round(oldRatio * (total - 1))
+      : Math.min(state.bookPage, total - 1);
+    state.bookPage = Math.max(0, Math.min(total - 1, nextPage));
+
+    cols.style.transform = 'translateX(-' + (state.bookPage * stride) + 'px)';
+    updateBookFooterUI();
+
+    requestAnimationFrame(() => {
+      cols.style.transition = 'transform 0.22s ease';
+    });
+  }
+
+  function goBookPage(target) {
+    if (!state.bookOpen) return;
+    const clamped = Math.max(0, Math.min(state.bookTotalPages - 1, target));
+    if (clamped === state.bookPage) return;
+    if (!$('dict-popover').hidden) {
+      requestCloseDict();
+    }
+    state.bookPage = clamped;
+    $('book-viewport').scrollLeft = 0;
+    $('book-columns').style.transform = 'translateX(-' + (state.bookPage * state.bookStride) + 'px)';
+    updateBookFooterUI();
+  }
+
+  function updateBookFooterUI() {
+    const cur = state.bookPage + 1;
+    const total = Math.max(1, state.bookTotalPages);
+    const pct = total > 1 ? Math.round((cur / total) * 100) : 100;
+    $('book-page-label').textContent = 'Página ' + cur + ' / ' + total;
+    $('book-progress-fill').style.width = pct + '%';
+
+    const atStart = state.bookPage <= 0;
+    const atEnd = state.bookPage >= total - 1;
+    $('book-prev-btn').disabled = atStart;
+    $('book-prev-edge').disabled = atStart;
+    $('book-next-btn').disabled = atEnd;
+    $('book-next-edge').disabled = atEnd;
+  }
+
+  function bindBookSwipe() {
+    const stage = $('book-stage');
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let tracking = false;
+
+    stage.addEventListener('touchstart', (e) => {
+      if (!state.bookOpen || state.readerMode !== 'dict' || e.touches.length !== 1) {
+        tracking = false;
+        return;
+      }
+      const x = e.touches[0].clientX;
+      // Preserva a borda esquerda/direita para o gesto de voltar nativo do celular
+      if (x <= 28 || x >= window.innerWidth - 28) {
+        tracking = false;
+        return;
+      }
+      startX = x;
+      startY = e.touches[0].clientY;
+      startTime = Date.now();
+      tracking = true;
+    }, { passive: true });
+
+    stage.addEventListener('touchend', (e) => {
+      if (!tracking || !e.changedTouches.length) return;
+      tracking = false;
+      const dx = e.changedTouches[0].clientX - startX;
+      const dy = e.changedTouches[0].clientY - startY;
+      const dt = Date.now() - startTime;
+      if (dt < 750 && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        state.suppressClickUntil = Date.now() + 450;
+        if (dx < 0) goBookPage(state.bookPage + 1);
+        else goBookPage(state.bookPage - 1);
+      }
+    }, { passive: true });
+  }
+
+  /* ==================== DICIONÁRIO ==================== */
   async function lookupWord(rawWord, context) {
     const word = String(rawWord || '').replace(/^[^A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ]+$/g, '');
     if (!word) return;
     const key = word.toLowerCase();
+    const wasHidden = $('dict-popover').hidden;
 
     $('dict-word').textContent = word;
     $('dict-ipa').textContent = '';
     $('dict-pt').textContent = 'Buscando tradução contextual...';
     $('dict-tip').textContent = '';
     $('dict-popover').hidden = false;
+
+    if (wasHidden) {
+      pushNavState({ tab: state.activeTab, bookOpen: state.bookOpen, dictOpen: true });
+    }
 
     if (state.dictCache[key]) {
       renderDictEntry(state.dictCache[key]);
@@ -775,7 +1070,15 @@
     $('dict-tip').textContent = entry.tip || '';
   }
 
-  function closeDictPopover() {
+  function requestCloseDict() {
+    if (history.state && history.state.dtr && history.state.dictOpen) {
+      history.back();
+      return;
+    }
+    closeDictPopoverUI();
+  }
+
+  function closeDictPopoverUI() {
     $('dict-popover').hidden = true;
     state.activeDictEntry = null;
   }
@@ -952,7 +1255,7 @@
 
   function speakBrowser(text) {
     if (!text || !('speechSynthesis' in window)) return;
-    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'en-US';
     utter.rate = 0.94;
@@ -1328,7 +1631,57 @@
   }
 
   /* ==================== EVENTOS ==================== */
+  async function cycleTheme() {
+    const next = THEMES[(THEMES.indexOf(state.theme) + 1) % THEMES.length];
+    applyTheme(next);
+    try {
+      await apiCall('settings_save', { theme: next });
+      state.settings.theme = next;
+    } catch {}
+  }
+
+  function setReaderLang(lang) {
+    state.readerLang = lang;
+    updateReaderLangUI();
+    if (state.bookOpen) {
+      state.bookPage = 0;
+      renderBookContent(false);
+    }
+  }
+
+  function setReaderMode(mode) {
+    state.readerMode = mode;
+    if (mode === 'hl' && !$('dict-popover').hidden) {
+      requestCloseDict();
+    }
+    renderActiveDoc();
+  }
+
   function bindEvents() {
+    // Histórico nativo (voltar / gesto lateral)
+    window.addEventListener('popstate', handlePopState);
+
+    // Atalhos de teclado (PC) e redimensionamento do Modo leitura
+    window.addEventListener('keydown', (e) => {
+      const tag = e.target && e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape') {
+        if (!$('dict-popover').hidden) requestCloseDict();
+        else if (state.bookOpen) requestCloseBookMode();
+      } else if (state.bookOpen && e.key === 'ArrowRight') {
+        goBookPage(state.bookPage + 1);
+      } else if (state.bookOpen && e.key === 'ArrowLeft') {
+        goBookPage(state.bookPage - 1);
+      }
+    });
+
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      if (!state.bookOpen) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => layoutBookPages(true), 120);
+    });
+
     // Auth
     $('auth-toggle-url').addEventListener('click', () => {
       $('auth-endpoint-wrap').hidden = !$('auth-endpoint-wrap').hidden;
@@ -1355,17 +1708,10 @@
 
     // Header HUD
     $('hud-timer-toggle').addEventListener('click', toggleTimer);
-    $('hud-theme-btn').addEventListener('click', async () => {
-      const next = THEMES[(THEMES.indexOf(state.theme) + 1) % THEMES.length];
-      applyTheme(next);
-      try {
-        await apiCall('settings_save', { theme: next });
-        state.settings.theme = next;
-      } catch {}
-    });
+    $('hud-theme-btn').addEventListener('click', cycleTheme);
     $('hud-lock-btn').addEventListener('click', () => lockSession());
 
-    // Navegação inferior (suporta clique no ícone ou no texto)
+    // Navegação inferior
     $('nav-tabs').addEventListener('click', (e) => {
       const btn = e.target.closest('.tab-btn');
       if (btn && btn.dataset.tab) switchTab(btn.dataset.tab);
@@ -1397,27 +1743,52 @@
     $('iv-rec-btn').addEventListener('click', toggleRecording);
     $('iv-send-text-btn').addEventListener('click', sendTextFallback);
 
-    // Leitor Kindle
+    // Leitor
+    $('rd-book-btn').addEventListener('click', openBookMode);
     $('rd-gen-btn').addEventListener('click', generateReaderDoc);
     $('rd-refresh-btn').addEventListener('click', () => loadReaderList(false));
     $('rd-doc-select').addEventListener('change', (e) => {
       state.activeDocId = e.target.value;
+      state.bookPage = 0;
       renderActiveDoc();
     });
     $('rd-font-dec').addEventListener('click', () => applyReaderSize(state.readerSize - 2));
     $('rd-font-inc').addEventListener('click', () => applyReaderSize(state.readerSize + 2));
-    $('rd-lang-en').addEventListener('click', () => { state.readerLang = 'en'; updateReaderLangUI(); });
-    $('rd-lang-pt').addEventListener('click', () => { state.readerLang = 'pt'; updateReaderLangUI(); });
-    $('rd-lang-both').addEventListener('click', () => { state.readerLang = 'both'; updateReaderLangUI(); });
-    $('rd-mode-dict').addEventListener('click', () => { state.readerMode = 'dict'; renderActiveDoc(); });
-    $('rd-mode-hl').addEventListener('click', () => { state.readerMode = 'hl'; closeDictPopover(); renderActiveDoc(); });
+    $('rd-lang-en').addEventListener('click', () => setReaderLang('en'));
+    $('rd-lang-pt').addEventListener('click', () => setReaderLang('pt'));
+    $('rd-lang-both').addEventListener('click', () => setReaderLang('both'));
+    $('rd-mode-dict').addEventListener('click', () => setReaderMode('dict'));
+    $('rd-mode-hl').addEventListener('click', () => setReaderMode('hl'));
     $('rd-hl-btn').addEventListener('click', () => addHighlight(window.getSelection().toString()));
     $('rd-body-en').addEventListener('contextmenu', (e) => {
       if (state.readerMode === 'dict') e.preventDefault();
     });
 
+    // Modo leitura paginado
+    $('book-exit-btn').addEventListener('click', requestCloseBookMode);
+    $('book-font-dec').addEventListener('click', () => applyReaderSize(state.readerSize - 2));
+    $('book-font-inc').addEventListener('click', () => applyReaderSize(state.readerSize + 2));
+    $('book-lang-en').addEventListener('click', () => setReaderLang('en'));
+    $('book-lang-pt').addEventListener('click', () => setReaderLang('pt'));
+    $('book-lang-both').addEventListener('click', () => setReaderLang('both'));
+    $('book-mode-dict').addEventListener('click', () => setReaderMode('dict'));
+    $('book-mode-hl').addEventListener('click', () => setReaderMode('hl'));
+    $('book-hl-btn').addEventListener('click', () => addHighlight(window.getSelection().toString()));
+    $('book-theme-btn').addEventListener('click', cycleTheme);
+    $('book-prev-btn').addEventListener('click', () => goBookPage(state.bookPage - 1));
+    $('book-next-btn').addEventListener('click', () => goBookPage(state.bookPage + 1));
+    $('book-prev-edge').addEventListener('click', () => goBookPage(state.bookPage - 1));
+    $('book-next-edge').addEventListener('click', () => goBookPage(state.bookPage + 1));
+    $('book-columns').addEventListener('contextmenu', (e) => {
+      if (state.readerMode === 'dict') e.preventDefault();
+    });
+    $('book-viewport').addEventListener('scroll', () => {
+      if ($('book-viewport').scrollLeft !== 0) $('book-viewport').scrollLeft = 0;
+    });
+    bindBookSwipe();
+
     // Dicionário Popover
-    $('dict-close-btn').addEventListener('click', closeDictPopover);
+    $('dict-close-btn').addEventListener('click', requestCloseDict);
     $('dict-speak-btn').addEventListener('click', () => {
       if (state.activeDictEntry) speakBrowser(state.activeDictEntry.word);
     });

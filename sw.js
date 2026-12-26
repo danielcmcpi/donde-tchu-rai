@@ -1,5 +1,5 @@
 /* Service Worker — cache da casca estática em modo network-first (zero dados privados) */
-const CACHE_NAME = 'dtr-shell-v3';
+const CACHE_NAME = 'dtr-shell-v4';
 const SHELL_ASSETS = [
   './',
   './index.html',
