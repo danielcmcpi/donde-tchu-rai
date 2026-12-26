@@ -1,5 +1,5 @@
-/* Service Worker — cache apenas da casca estática (zero dados privados) */
-const CACHE_NAME = 'dtr-shell-v1';
+/* Service Worker — cache da casca estática em modo network-first (zero dados privados) */
+const CACHE_NAME = 'dtr-shell-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -31,6 +31,14 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((res) => {
+        if (res && res.ok) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

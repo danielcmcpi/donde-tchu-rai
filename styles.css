@@ -101,7 +101,7 @@ body {
 /* ==================== TOAST ==================== */
 .toast {
   position: fixed;
-  bottom: 18px;
+  bottom: calc(80px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   z-index: 90;
@@ -233,6 +233,15 @@ body {
   margin: 4px 0 0;
 }
 
+.tts-note {
+  margin: 8px 0 0;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--bg);
+  border-left: 3px solid var(--gold);
+}
+
 .error-msg {
   color: var(--danger);
   font-family: var(--font-ui);
@@ -339,15 +348,18 @@ body {
   font-size: 15px;
 }
 
-/* ==================== SHELL E HUD ==================== */
+/* ==================== SHELL E HUD FIXO NO TOPO ==================== */
 .app-shell {
   max-width: 980px;
   margin: 0 auto;
-  padding: 12px;
+  padding: 10px 12px calc(92px + env(safe-area-inset-bottom));
 }
 
 .hud-header {
-  padding: 12px;
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  padding: 10px 12px;
   margin-bottom: 14px;
 }
 
@@ -356,7 +368,7 @@ body {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .hud-brand {
@@ -384,7 +396,7 @@ body {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 10px;
+  margin-top: 9px;
 }
 
 .hud-meter-track {
@@ -407,30 +419,73 @@ body {
   white-space: nowrap;
 }
 
-.nav-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 12px;
-  border-top: 2px solid var(--border);
-  padding-top: 10px;
+/* ==================== NAVEGAÇÃO INFERIOR (ESTILO APP) ==================== */
+.bottom-nav {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(calc(100% - 24px), 956px);
+  z-index: 50;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+  padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+  border-bottom: 0;
+  border-radius: 2px 2px 0 0;
+  box-shadow: 0 -3px 0 var(--shadow);
 }
 
 .tab-btn {
   appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
   background: var(--bg);
-  color: var(--text);
-  border: 2px solid var(--border);
-  padding: 7px 11px;
-  font-family: var(--font-ui);
+  color: var(--muted);
+  border: 2px solid transparent;
+  border-radius: 2px;
+  padding: 6px 4px;
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
+  min-width: 0;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.tab-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.tab-btn span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.tab-btn:hover {
+  color: var(--text);
+  border-color: var(--border);
 }
 
 .tab-btn.active {
   background: var(--accent);
   color: var(--accent-text);
+  border-color: var(--border);
 }
 
 .block {
@@ -544,6 +599,11 @@ body {
 }
 
 /* ==================== ENTREVISTA ==================== */
+.iv-controls-row {
+  margin-top: 10px;
+  max-width: 380px;
+}
+
 .card-meta {
   display: flex;
   flex-wrap: wrap;
@@ -714,7 +774,7 @@ body {
 .dict-popover {
   position: fixed;
   left: 50%;
-  bottom: 18px;
+  bottom: calc(80px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   width: min(92vw, 440px);
   z-index: 80;
@@ -755,14 +815,34 @@ body {
   background: var(--panel-alt);
 }
 
-@media (max-width: 560px) {
+@media (max-width: 580px) {
   .app-shell {
-    padding: 8px;
+    padding: 8px 8px calc(86px + env(safe-area-inset-bottom));
+  }
+  .bottom-nav {
+    width: 100%;
+    border-left: 0;
+    border-right: 0;
+    border-radius: 0;
+    gap: 2px;
+    padding: 5px 4px calc(5px + env(safe-area-inset-bottom));
+  }
+  .tab-btn {
+    font-size: 9.5px;
+    padding: 6px 2px;
+    letter-spacing: -0.01em;
+  }
+  .tab-btn svg {
+    width: 18px;
+    height: 18px;
   }
   .reader-article {
     padding: 16px 14px 22px;
   }
   .hud-name {
     font-size: 13px;
+  }
+  .iv-controls-row {
+    max-width: 100%;
   }
 }

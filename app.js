@@ -61,6 +61,7 @@
     activeDictEntry: null,
     // Entrevista
     currentQuestion: null,
+    askedQuestions: [],
     history: [],
     sessionScores: [],
     sessionNotes: [],
@@ -68,13 +69,15 @@
     timerSec: 0,
     timerRunning: false,
     timerInterval: null,
-    // Gravação
+    // Gravação e reprodução
     mediaRecorder: null,
     mediaStream: null,
     audioChunks: [],
     recSeconds: 0,
     recInterval: null,
     isRecording: false,
+    audioPlayer: null,
+    lastObjectUrl: null,
     lastAudioPayload: null,
     lastSpokenText: ''
   };
@@ -275,6 +278,14 @@
     stopTimer();
     closeDictPopover();
 
+    if (state.lastObjectUrl) {
+      URL.revokeObjectURL(state.lastObjectUrl);
+      state.lastObjectUrl = null;
+    }
+    state.audioPlayer = null;
+    state.lastAudioPayload = null;
+    state.lastSpokenText = '';
+
     const oldToken = state.token;
     if (notifyServer && oldToken && state.endpoint) {
       try {
@@ -293,13 +304,22 @@
     state.marks = { highlights: [], focusTerms: [] };
     state.dictCache = {};
     state.currentQuestion = null;
+    state.askedQuestions = [];
     state.history = [];
     state.sessionScores = [];
     state.sessionNotes = [];
 
+    if ($('iv-angle-select')) $('iv-angle-select').value = 'random';
+
     localStorage.removeItem(STORAGE_KEYS.token);
     sessionStorage.removeItem(STORAGE_KEYS.token);
     localStorage.removeItem(STORAGE_KEYS.dictCache);
+
+    const ttsNote = $('iv-tts-note');
+    if (ttsNote) {
+      ttsNote.textContent = '';
+      ttsNote.hidden = true;
+    }
 
     clearReaderView();
     showAuth(msg || 'Sessão encerrada e cache local limpo.');
@@ -358,6 +378,7 @@
       p.hidden = p.id !== 'tab-' + tabName;
     });
     closeDictPopover();
+    window.scrollTo({ top: 0 });
     if (tabName === 'report') refreshReport();
     if (tabName === 'reader' && !state.readerTexts.length) loadReaderList(true);
   }
@@ -568,7 +589,6 @@
 
     $('rd-title').textContent = doc.title;
 
-    // Termos-chave
     (doc.keyTerms || []).forEach((kt) => {
       const chip = document.createElement('button');
       chip.type = 'button';
@@ -579,7 +599,6 @@
       ktBox.appendChild(chip);
     });
 
-    // Renderizar inglês
     const docHighlights = (state.marks.highlights || [])
       .filter((h) => h.docId === doc.id && h.text)
       .map((h) => h.text);
@@ -595,7 +614,6 @@
       enBox.appendChild(p);
     });
 
-    // Renderizar português
     const ptParagraphs = String(doc.portugueseTranslation || '').split(/\n+/).filter(Boolean);
     ptParagraphs.forEach((ptText) => {
       ptBox.appendChild(elText('p', ptText));
@@ -675,7 +693,7 @@
       startX = e.clientX;
       startY = e.clientY;
       if (e.pointerType === 'mouse') {
-        return; // clique no mouse resolve no click
+        return;
       }
       span.classList.add('rw-holding');
       holdTimer = setTimeout(() => {
@@ -847,15 +865,38 @@
   /* ==================== ÁUDIO (TTS GEMINI + FALLBACK NAVEGADOR) ==================== */
   function stopSpeaking() {
     if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    if (state.audioPlayer) {
+      try {
+        state.audioPlayer.pause();
+        state.audioPlayer.currentTime = 0;
+      } catch {}
+    }
+  }
+
+  function showTtsNote(msg) {
+    const note = $('iv-tts-note');
+    if (!note) return;
+    if (msg) {
+      note.textContent = msg;
+      note.hidden = false;
+    } else {
+      note.textContent = '';
+      note.hidden = true;
+    }
   }
 
   function playServerAudioOrFallback(audioPayload, text) {
+    stopSpeaking();
     state.lastAudioPayload = audioPayload || null;
     state.lastSpokenText = text || '';
     const badge = $('iv-tts-badge');
 
     if (audioPayload && !audioPayload.fallbackTts && audioPayload.audioBase64) {
       try {
+        if (state.lastObjectUrl) {
+          URL.revokeObjectURL(state.lastObjectUrl);
+          state.lastObjectUrl = null;
+        }
         const mime = String(audioPayload.mimeType || 'audio/wav');
         let srcUrl = '';
         if (mime.toLowerCase().includes('pcm') || mime.toLowerCase().includes('l16')) {
@@ -863,31 +904,55 @@
           const rate = rateMatch ? Number(rateMatch[1]) : 24000;
           const wavBlob = pcmBase64ToWavBlob(audioPayload.audioBase64, rate);
           srcUrl = URL.createObjectURL(wavBlob);
+          state.lastObjectUrl = srcUrl;
         } else {
           srcUrl = 'data:' + mime + ';base64,' + audioPayload.audioBase64;
         }
+
         const player = new Audio(srcUrl);
+        state.audioPlayer = player;
+        badge.textContent = 'VOZ: GEMINI';
+        badge.classList.add('badge-gold');
+        showTtsNote('');
+
         player.onerror = () => {
           badge.textContent = 'VOZ: NAVEGADOR';
+          badge.classList.remove('badge-gold');
+          showTtsNote('Falha ao decodificar o áudio do Gemini. Usando voz do navegador.');
           speakBrowser(text);
         };
-        player.play().then(() => {
-          badge.textContent = 'VOZ: GEMINI';
-        }).catch(() => {
+
+        player.play().catch((err) => {
+          if (err && err.name === 'NotAllowedError') {
+            badge.textContent = 'VOZ: GEMINI (REOUVIR)';
+            badge.classList.add('badge-gold');
+            showTtsNote('Áudio do Gemini pronto! Toque em "Reouvir (EN)" para reproduzir.');
+            return;
+          }
           badge.textContent = 'VOZ: NAVEGADOR';
+          badge.classList.remove('badge-gold');
+          showTtsNote('Erro ao reproduzir áudio do Gemini. Usando voz do navegador.');
           speakBrowser(text);
         });
         return;
-      } catch {}
+      } catch {
+        // segue para fallback abaixo
+      }
     }
 
     badge.textContent = 'VOZ: NAVEGADOR';
+    badge.classList.remove('badge-gold');
+    if (audioPayload && audioPayload.reason) {
+      showTtsNote('Voz do Gemini indisponível (' + audioPayload.reason + '). Usando voz do navegador.');
+    } else {
+      showTtsNote('Usando voz do navegador. Configure GEMINI_TTS_MODEL no Apps Script para ativar a voz do Gemini.');
+    }
     speakBrowser(text);
   }
 
   function speakBrowser(text) {
     if (!text || !('speechSynthesis' in window)) return;
-    stopSpeaking();
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'en-US';
     utter.rate = 0.94;
@@ -910,8 +975,8 @@
     writeStr(8, 'WAVE');
     writeStr(12, 'fmt ');
     view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true); // PCM
-    view.setUint16(22, 1, true); // Mono
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
     view.setUint32(24, sampleRate, true);
     view.setUint32(28, sampleRate * 2, true);
     view.setUint16(32, 2, true);
@@ -925,12 +990,22 @@
   /* ==================== ENTREVISTA & GRAVAÇÃO ==================== */
   async function startInterviewQuestion() {
     stopSpeaking();
+    showTtsNote('');
     const btn = $('iv-start-btn');
+    const angle = $('iv-angle-select') ? $('iv-angle-select').value : 'random';
     setBusy(btn, true, 'GERANDO...');
     try {
-      const data = await apiCall('interview_start', { week: state.settings.currentWeek || 1 });
+      const data = await apiCall('interview_start', {
+        week: state.settings.currentWeek || 1,
+        angle,
+        avoidQuestions: state.askedQuestions.slice(-15)
+      });
       const q = data.question || {};
       state.currentQuestion = q.question || '';
+      if (state.currentQuestion) {
+        state.askedQuestions.push(state.currentQuestion);
+        if (state.askedQuestions.length > 25) state.askedQuestions = state.askedQuestions.slice(-25);
+      }
       $('iv-focus-tag').textContent = q.focusTag || 'ENTREVISTA';
       $('iv-question-text').textContent = state.currentQuestion;
       $('iv-hint-text').textContent = q.hintPt ? 'Dica: ' + q.hintPt : '';
@@ -1114,6 +1189,8 @@
 
     if (t.nextQuestion) {
       state.currentQuestion = t.nextQuestion;
+      state.askedQuestions.push(t.nextQuestion);
+      if (state.askedQuestions.length > 25) state.askedQuestions = state.askedQuestions.slice(-25);
       $('iv-question-text').textContent = t.nextQuestion;
       $('iv-hint-text').textContent = 'Pergunta de continuação baseada na sua resposta.';
     }
@@ -1288,9 +1365,10 @@
     });
     $('hud-lock-btn').addEventListener('click', () => lockSession());
 
+    // Navegação inferior (suporta clique no ícone ou no texto)
     $('nav-tabs').addEventListener('click', (e) => {
-      const tab = e.target.dataset && e.target.dataset.tab;
-      if (tab) switchTab(tab);
+      const btn = e.target.closest('.tab-btn');
+      if (btn && btn.dataset.tab) switchTab(btn.dataset.tab);
     });
 
     // Painel

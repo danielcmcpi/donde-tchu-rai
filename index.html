@@ -92,15 +92,6 @@
         </div>
         <span id="hud-goal-text" class="mono hud-goal-text">0 / 30 min</span>
       </div>
-
-      <nav id="nav-tabs" class="nav-tabs" aria-label="Navegação principal">
-        <button type="button" class="tab-btn active" data-tab="hud">PAINEL</button>
-        <button type="button" class="tab-btn" data-tab="interview">ENTREVISTA</button>
-        <button type="button" class="tab-btn" data-tab="reader">LEITOR</button>
-        <button type="button" class="tab-btn" data-tab="sources">FONTES</button>
-        <button type="button" class="tab-btn" data-tab="videos">VÍDEOS</button>
-        <button type="button" class="tab-btn" data-tab="report">RELATÓRIO</button>
-      </nav>
     </header>
 
     <main class="main-content">
@@ -175,14 +166,35 @@
             </div>
           </div>
 
-          <div id="iv-question-card" class="inner-card" hidden>
+          <div class="iv-controls-row">
+            <label for="iv-angle-select" class="field-label">Eixo da pergunta</label>
+            <select id="iv-angle-select" class="input">
+              <option value="random">Aleatório sem repetir (recomendado)</option>
+              <option value="chemistry_basics">Química &amp; LREE/HREE</option>
+              <option value="host_minerals">Minerais &amp; Processamento</option>
+              <option value="anomaly_vs_reserve">Anomalia vs. Reserva</option>
+              <option value="piaui_regional">Geologia &amp; Piauí</option>
+              <option value="brazil_value_chain">Brasil &amp; Midstream</option>
+              <option value="geopolitics_global">Geopolítica Global</option>
+              <option value="applications_transition">Aplicações &amp; Transição</option>
+              <option value="env_radioactivity">Riscos Ambientais &amp; Tório/Urânio</option>
+              <option value="agrarian_land_use">Geografia Agrária &amp; Terra</option>
+              <option value="governance_sovereignty">Governança &amp; Reprimarização</option>
+              <option value="methods_gaps">Metodologia &amp; Lacunas</option>
+              <option value="devils_advocate">Objeção Crítica (Banca)</option>
+              <option value="focus_terms">Treinar termos grifados no Leitor</option>
+            </select>
+          </div>
+
+          <div id="iv-question-card" class="inner-card top-gap" hidden>
             <div class="card-meta">
               <span id="iv-focus-tag" class="badge">GERAL</span>
-              <span id="iv-tts-badge" class="badge badge-muted">VOZ: NAVEGADOR</span>
+              <span id="iv-tts-badge" class="badge badge-muted">VOZ: --</span>
               <button type="button" id="iv-replay-btn" class="btn btn-sm">Reouvir (EN)</button>
             </div>
             <p id="iv-question-text" class="question-en"></p>
             <p id="iv-hint-text" class="hint"></p>
+            <p id="iv-tts-note" class="tts-note mono" hidden></p>
           </div>
 
           <div class="recorder-box">
@@ -389,6 +401,60 @@
         </div>
       </section>
     </main>
+
+    <!-- ==================== BARRA DE NAVEGAÇÃO INFERIOR ==================== -->
+    <nav id="nav-tabs" class="bottom-nav panel" aria-label="Navegação principal">
+      <button type="button" class="tab-btn active" data-tab="hud">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7"/>
+          <rect x="14" y="3" width="7" height="7"/>
+          <rect x="3" y="14" width="7" height="7"/>
+          <rect x="14" y="14" width="7" height="7"/>
+        </svg>
+        <span>Painel</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="interview">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="9" y="3" width="6" height="10"/>
+          <path d="M5 10v3a7 7 0 0 0 14 0v-3"/>
+          <line x1="12" y1="20" x2="12" y2="22"/>
+          <line x1="8" y1="22" x2="16" y2="22"/>
+        </svg>
+        <span>Entrevista</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="reader">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3z"/>
+          <line x1="12" y1="7" x2="12" y2="21"/>
+        </svg>
+        <span>Leitor</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="sources">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 3h9l4 4v14H6z"/>
+          <polyline points="15 3 15 7 19 7"/>
+          <line x1="9" y1="12" x2="16" y2="12"/>
+          <line x1="9" y1="16" x2="16" y2="16"/>
+        </svg>
+        <span>Fontes</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="videos">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14"/>
+          <polygon points="10,9 16,12 10,15"/>
+        </svg>
+        <span>Vídeos</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="report">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <line x1="4" y1="20" x2="20" y2="20"/>
+          <rect x="5" y="12" width="3" height="8"/>
+          <rect x="10.5" y="7" width="3" height="13"/>
+          <rect x="16" y="4" width="3" height="16"/>
+        </svg>
+        <span>Relatório</span>
+      </button>
+    </nav>
   </div>
 
   <!-- ==================== POPOVER DO DICIONÁRIO ==================== -->
