@@ -1,0 +1,1366 @@
+/* Donde Tchu rai — Frontend PWA (zero segredos no código) */
+(() => {
+  'use strict';
+
+  const STORAGE_KEYS = {
+    endpoint: 'dtr_endpoint',
+    token: 'dtr_token',
+    theme: 'dtr_theme',
+    readerSize: 'dtr_reader_size',
+    dictCache: 'dtr_dict_cache'
+  };
+
+  const MAX_REC_SEC = 90;
+  const MAX_B64_CHARS = 3800000;
+  const THEMES = ['light', 'dark', 'sepia'];
+  const THEME_COLORS = { light: '#E4E6E1', dark: '#121821', sepia: '#E7DEC7' };
+  const THEME_LABELS = { light: 'CLARO', dark: 'ESCURO', sepia: 'SÉPIA' };
+
+  const CURATED_VIDEOS = [
+    {
+      title: 'Pronúncia técnica e clareza em inglês acadêmico',
+      desc: 'Técnicas de ritmo, entonação e redução de hesitação em falas técnicas.',
+      query: 'academic interview english speaking tips pronunciation'
+    },
+    {
+      title: 'Shadowing para destravar fluência em 4 semanas',
+      desc: 'Treino diário de repetição imediata para naturalidade na fala.',
+      query: 'english shadowing practice intermediate academic'
+    },
+    {
+      title: 'Vocabulário de Terras Raras e Minerais Críticos (EN)',
+      desc: 'Explicações em inglês sobre cadeia de suprimentos, ímãs e geopolítica.',
+      query: 'rare earth elements critical minerals supply chain explained'
+    },
+    {
+      title: 'Como responder perguntas difíceis em entrevistas técnicas',
+      desc: 'Estruturas curtas (contexto, argumento e limite) para arguições.',
+      query: 'how to answer hard interview questions english structure'
+    },
+    {
+      title: 'Pronúncia de termos de Geologia, Mineração e Sustentabilidade',
+      desc: 'Estudos de caso sobre mineração, água, rejeitos e transição energética.',
+      query: 'critical minerals mining sustainability environmental impacts'
+    }
+  ];
+
+  const state = {
+    endpoint: '',
+    token: '',
+    theme: 'dark',
+    readerSize: 18,
+    settings: { dailyGoalMin: 30, currentWeek: 1, theme: 'dark' },
+    sources: [],
+    marks: { highlights: [], focusTerms: [] },
+    report: { todayMinutes: 0, dailyGoalMin: 30, avgScore: 0, totalSessions: 0, recommendation: '', recent: [] },
+    readerTexts: [],
+    activeDocId: null,
+    readerLang: 'en',
+    readerMode: 'dict',
+    dictCache: {},
+    activeDictEntry: null,
+    // Entrevista
+    currentQuestion: null,
+    history: [],
+    sessionScores: [],
+    sessionNotes: [],
+    // Timer de estudo
+    timerSec: 0,
+    timerRunning: false,
+    timerInterval: null,
+    // Gravação
+    mediaRecorder: null,
+    mediaStream: null,
+    audioChunks: [],
+    recSeconds: 0,
+    recInterval: null,
+    isRecording: false,
+    lastAudioPayload: null,
+    lastSpokenText: ''
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  /* ==================== INICIALIZAÇÃO ==================== */
+  document.addEventListener('DOMContentLoaded', () => {
+    registerServiceWorker();
+    loadLocalPrefs();
+    applyTheme(state.theme);
+    applyReaderSize(state.readerSize);
+    renderCuratedVideos();
+    bindEvents();
+    updateEndpointBadge();
+
+    if (state.endpoint && state.token) {
+      enterApp();
+    } else {
+      showAuth();
+    }
+  });
+
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  }
+
+  function loadLocalPrefs() {
+    state.endpoint = localStorage.getItem(STORAGE_KEYS.endpoint) || '';
+    state.token = sessionStorage.getItem(STORAGE_KEYS.token) || localStorage.getItem(STORAGE_KEYS.token) || '';
+    const savedTheme = localStorage.getItem(STORAGE_KEYS.theme);
+    if (THEMES.includes(savedTheme)) state.theme = savedTheme;
+    const savedSize = Number(localStorage.getItem(STORAGE_KEYS.readerSize) || '18');
+    if (savedSize >= 14 && savedSize <= 30) state.readerSize = savedSize;
+    try {
+      state.dictCache = JSON.parse(localStorage.getItem(STORAGE_KEYS.dictCache) || '{}');
+    } catch {
+      state.dictCache = {};
+    }
+  }
+
+  /* ==================== UTILITÁRIOS UI ==================== */
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3400);
+  }
+
+  function setBusy(btn, busy, labelBusy) {
+    if (!btn) return;
+    if (busy) {
+      btn.dataset.origLabel = btn.textContent;
+      if (labelBusy) btn.textContent = labelBusy;
+      btn.disabled = true;
+    } else {
+      if (btn.dataset.origLabel) btn.textContent = btn.dataset.origLabel;
+      btn.disabled = false;
+    }
+  }
+
+  function applyTheme(theme) {
+    state.theme = THEMES.includes(theme) ? theme : 'dark';
+    document.documentElement.setAttribute('data-theme', state.theme);
+    localStorage.setItem(STORAGE_KEYS.theme, state.theme);
+    const meta = $('meta-theme-color');
+    if (meta) meta.setAttribute('content', THEME_COLORS[state.theme]);
+    const btn = $('hud-theme-btn');
+    if (btn) btn.textContent = THEME_LABELS[state.theme];
+  }
+
+  function applyReaderSize(size) {
+    state.readerSize = Math.max(14, Math.min(30, size));
+    document.documentElement.style.setProperty('--reader-size', state.readerSize + 'px');
+    localStorage.setItem(STORAGE_KEYS.readerSize, String(state.readerSize));
+  }
+
+  function formatMMSS(sec) {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return m + ':' + s;
+  }
+
+  function clearChildren(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function elText(tag, text, className) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.textContent = text;
+    return node;
+  }
+
+  /* ==================== API PROXY (APPS SCRIPT) ==================== */
+  function isValidEndpoint(url) {
+    return /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url.trim());
+  }
+
+  async function apiCall(action, payload = {}, skipAuth = false) {
+    if (!state.endpoint) throw new Error('Configure a URL do servidor primeiro.');
+    const body = JSON.stringify({
+      action,
+      token: skipAuth ? '' : state.token,
+      payload
+    });
+    const res = await fetch(state.endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body
+    });
+    if (!res.ok) throw new Error('Falha de rede HTTP ' + res.status);
+    const data = await res.json();
+    if (data.unauthorized) {
+      lockSession('Sessão expirada. Digite o PIN novamente.', false);
+      throw new Error('Sessão expirada.');
+    }
+    if (!data.ok) {
+      throw new Error(data.error || 'Erro desconhecido no servidor.');
+    }
+    return data;
+  }
+
+  /* ==================== AUTENTICAÇÃO E PÂNICO ==================== */
+  function showAuth(msg) {
+    $('app-shell').hidden = true;
+    $('auth-screen').hidden = false;
+    $('auth-pin').value = '';
+    const err = $('auth-error');
+    if (msg) {
+      err.textContent = msg;
+      err.hidden = false;
+    } else {
+      err.hidden = true;
+    }
+    updateEndpointBadge();
+  }
+
+  function updateEndpointBadge() {
+    const badge = $('auth-endpoint-status');
+    const wrap = $('auth-endpoint-wrap');
+    if (state.endpoint) {
+      badge.textContent = 'SERVIDOR: CONFIGURADO';
+      badge.classList.add('badge-gold');
+      $('auth-endpoint').value = state.endpoint;
+      wrap.hidden = true;
+    } else {
+      badge.textContent = 'SERVIDOR: NÃO CONFIGURADO';
+      badge.classList.remove('badge-gold');
+      wrap.hidden = false;
+    }
+  }
+
+  async function handleLogin() {
+    const typedUrl = $('auth-endpoint').value.trim();
+    if (typedUrl) {
+      if (!isValidEndpoint(typedUrl)) {
+        showAuth('URL inválida. Ela deve começar com https://script.google.com/macros/s/ e terminar em /exec.');
+        return;
+      }
+      state.endpoint = typedUrl;
+      localStorage.setItem(STORAGE_KEYS.endpoint, typedUrl);
+      updateEndpointBadge();
+    }
+    if (!state.endpoint) {
+      showAuth('Cole a URL do Web App antes de entrar.');
+      return;
+    }
+    const pin = $('auth-pin').value.trim();
+    if (!/^\d{6}$/.test(pin)) {
+      showAuth('Digite um PIN numérico de 6 dígitos.');
+      return;
+    }
+
+    const btn = $('auth-submit');
+    setBusy(btn, true, 'VALIDANDO...');
+    $('auth-error').hidden = true;
+    try {
+      const data = await apiCall('auth', { pin }, true);
+      state.token = data.token;
+      localStorage.setItem(STORAGE_KEYS.token, data.token);
+      $('auth-pin').value = '';
+      await enterApp();
+    } catch (e) {
+      showAuth(e.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  async function lockSession(msg, notifyServer = true) {
+    stopRecording(true);
+    stopSpeaking();
+    stopTimer();
+    closeDictPopover();
+
+    const oldToken = state.token;
+    if (notifyServer && oldToken && state.endpoint) {
+      try {
+        await fetch(state.endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: 'logout', token: oldToken, payload: {} })
+        });
+      } catch {}
+    }
+
+    state.token = '';
+    state.sources = [];
+    state.readerTexts = [];
+    state.activeDocId = null;
+    state.marks = { highlights: [], focusTerms: [] };
+    state.dictCache = {};
+    state.currentQuestion = null;
+    state.history = [];
+    state.sessionScores = [];
+    state.sessionNotes = [];
+
+    localStorage.removeItem(STORAGE_KEYS.token);
+    sessionStorage.removeItem(STORAGE_KEYS.token);
+    localStorage.removeItem(STORAGE_KEYS.dictCache);
+
+    clearReaderView();
+    showAuth(msg || 'Sessão encerrada e cache local limpo.');
+  }
+
+  async function enterApp() {
+    $('auth-screen').hidden = true;
+    $('app-shell').hidden = false;
+    try {
+      const data = await apiCall('bootstrap');
+      state.settings = data.settings || state.settings;
+      state.sources = data.sources || [];
+      state.marks = data.marks || { highlights: [], focusTerms: [] };
+      state.report = data.report || state.report;
+      if (state.settings.theme) applyTheme(state.settings.theme);
+      renderAll();
+      loadReaderList(true);
+      showToast('Conectado ao servidor seguro.');
+    } catch (e) {
+      if (state.token) showToast(e.message);
+    }
+  }
+
+  /* ==================== CRONÔMETRO ==================== */
+  function toggleTimer() {
+    if (state.timerRunning) {
+      stopTimer();
+    } else {
+      startTimer();
+    }
+  }
+
+  function startTimer() {
+    if (state.timerRunning) return;
+    state.timerRunning = true;
+    $('hud-timer-toggle').classList.add('active-opt');
+    state.timerInterval = setInterval(() => {
+      state.timerSec++;
+      $('hud-timer').textContent = formatMMSS(state.timerSec);
+    }, 1000);
+  }
+
+  function stopTimer() {
+    state.timerRunning = false;
+    clearInterval(state.timerInterval);
+    state.timerInterval = null;
+    $('hud-timer-toggle').classList.remove('active-opt');
+  }
+
+  /* ==================== RENDERIZAÇÃO GERAL ==================== */
+  function switchTab(tabName) {
+    document.querySelectorAll('.tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tabName);
+    });
+    document.querySelectorAll('.tab-panel').forEach((p) => {
+      p.hidden = p.id !== 'tab-' + tabName;
+    });
+    closeDictPopover();
+    if (tabName === 'report') refreshReport();
+    if (tabName === 'reader' && !state.readerTexts.length) loadReaderList(true);
+  }
+
+  function renderAll() {
+    renderHud();
+    renderSources();
+    renderFocusTerms();
+    renderHighlights();
+    renderReport();
+  }
+
+  function renderHud() {
+    const rep = state.report;
+    const goal = Number(state.settings.dailyGoalMin || rep.dailyGoalMin || 30);
+    const today = Number(rep.todayMinutes || 0);
+    const pct = Math.max(0, Math.min(100, Math.round((today / Math.max(1, goal)) * 100)));
+
+    $('hud-week').textContent = 'S' + (state.settings.currentWeek || 1);
+    $('iv-week-label').textContent = String(state.settings.currentWeek || 1);
+    $('hud-goal-bar').style.width = pct + '%';
+    $('hud-goal-text').textContent = today + ' / ' + goal + ' min';
+
+    $('stat-today').textContent = today + ' min';
+    $('stat-avg').textContent = rep.avgScore > 0 ? rep.avgScore.toFixed(1) + ' / 10' : '-- / 10';
+    $('stat-sessions').textContent = String(rep.totalSessions || 0);
+    $('stat-focus-count').textContent = String((state.marks.focusTerms || []).length);
+    $('hud-recommendation').textContent = rep.recommendation || 'Conclua sua primeira sessão para calibrar o ritmo.';
+
+    $('hud-goal-input').value = String(goal);
+    $('hud-week-select').value = String(state.settings.currentWeek || 1);
+  }
+
+  function renderFocusTerms() {
+    const container = $('hud-focus-list');
+    clearChildren(container);
+    const terms = state.marks.focusTerms || [];
+    if (!terms.length) {
+      container.appendChild(elText('p', 'Nenhum termo marcado ainda.', 'hint'));
+      return;
+    }
+    terms.forEach((term, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'chip';
+      chip.appendChild(document.createTextNode(term));
+      const del = elText('button', '×', 'chip-del');
+      del.type = 'button';
+      del.title = 'Remover termo';
+      del.addEventListener('click', async () => {
+        state.marks.focusTerms.splice(idx, 1);
+        renderFocusTerms();
+        renderHud();
+        await saveMarks();
+      });
+      chip.appendChild(del);
+      container.appendChild(chip);
+    });
+  }
+
+  /* ==================== FONTES ==================== */
+  function renderSources() {
+    const list = $('src-list');
+    clearChildren(list);
+    if (!state.sources.length) {
+      list.appendChild(elText('p', 'Nenhuma fonte salva ainda.', 'hint'));
+      return;
+    }
+    state.sources.forEach((src) => {
+      const row = document.createElement('div');
+      row.className = 'list-item';
+      const main = document.createElement('div');
+      main.className = 'list-item-main';
+      main.appendChild(elText('div', src.title, 'list-item-title'));
+      main.appendChild(elText('div', src.chars + ' caracteres', 'hint mono'));
+      const btn = elText('button', 'Excluir', 'btn btn-sm btn-danger');
+      btn.type = 'button';
+      btn.addEventListener('click', async () => {
+        try {
+          await apiCall('source_delete', { id: src.id });
+          state.sources = state.sources.filter((s) => s.id !== src.id);
+          renderSources();
+          showToast('Fonte removida.');
+        } catch (e) {
+          showToast(e.message);
+        }
+      });
+      row.appendChild(main);
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+  }
+
+  async function handleSourceFile(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    if (file.size > 500000) {
+      showToast('Arquivo grande demais (limite: 500 KB de texto).');
+      return;
+    }
+    const text = await file.text();
+    if (!$('src-title').value.trim()) {
+      $('src-title').value = file.name.replace(/\.(txt|md)$/i, '');
+    }
+    $('src-text').value = text.slice(0, 60000);
+    showToast('Texto importado. Confira e clique em Salvar na nuvem.');
+  }
+
+  async function handleSaveSource() {
+    const title = $('src-title').value.trim();
+    const text = $('src-text').value.trim();
+    if (text.length < 20) {
+      showToast('Cole pelo menos 20 caracteres.');
+      return;
+    }
+    const btn = $('src-save-btn');
+    setBusy(btn, true, 'SALVANDO...');
+    try {
+      const data = await apiCall('source_save', { title, text });
+      state.sources.unshift(data.source);
+      $('src-title').value = '';
+      $('src-text').value = '';
+      $('src-file').value = '';
+      renderSources();
+      showToast('Fonte salva no Google Drive privado.');
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  /* ==================== LEITOR ESTILO KINDLE ==================== */
+  function clearReaderView() {
+    $('rd-title').textContent = 'Nenhum texto aberto';
+    clearChildren($('rd-keyterms'));
+    clearChildren($('rd-body-en'));
+    clearChildren($('rd-body-pt'));
+    $('rd-pt-wrap').hidden = true;
+    clearChildren($('rd-doc-select'));
+  }
+
+  async function loadReaderList(silent) {
+    try {
+      const data = await apiCall('reader_list');
+      state.readerTexts = data.texts || [];
+      renderReaderSelect();
+      if (state.readerTexts.length && !state.activeDocId) {
+        state.activeDocId = state.readerTexts[0].id;
+      }
+      renderActiveDoc();
+      if (!silent) showToast('Lista de textos atualizada.');
+    } catch (e) {
+      if (!silent) showToast(e.message);
+    }
+  }
+
+  async function generateReaderDoc() {
+    const topic = $('rd-topic-input').value.trim();
+    const level = $('rd-level-select').value;
+    const btn = $('rd-gen-btn');
+    setBusy(btn, true, 'GERANDO...');
+    try {
+      const data = await apiCall('reader_generate', { topic, level });
+      state.readerTexts.unshift(data.text);
+      state.activeDocId = data.text.id;
+      renderReaderSelect();
+      renderActiveDoc();
+      showToast('Novo texto de estudo gerado e salvo.');
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  function renderReaderSelect() {
+    const sel = $('rd-doc-select');
+    clearChildren(sel);
+    if (!state.readerTexts.length) {
+      const opt = elText('option', 'Nenhum texto salvo ainda');
+      opt.value = '';
+      sel.appendChild(opt);
+      return;
+    }
+    state.readerTexts.forEach((doc) => {
+      const opt = elText('option', doc.title);
+      opt.value = doc.id;
+      if (doc.id === state.activeDocId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  }
+
+  function renderActiveDoc() {
+    const doc = state.readerTexts.find((d) => d.id === state.activeDocId);
+    const enBox = $('rd-body-en');
+    const ptBox = $('rd-body-pt');
+    const ktBox = $('rd-keyterms');
+    clearChildren(enBox);
+    clearChildren(ptBox);
+    clearChildren(ktBox);
+
+    if (!doc) {
+      $('rd-title').textContent = 'Nenhum texto aberto';
+      enBox.appendChild(elText('p', 'Gere um texto acima para começar a leitura.', 'hint'));
+      $('rd-pt-wrap').hidden = true;
+      return;
+    }
+
+    $('rd-title').textContent = doc.title;
+
+    // Termos-chave
+    (doc.keyTerms || []).forEach((kt) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      chip.title = kt.pt || '';
+      chip.textContent = kt.term + (kt.pt ? ' → ' + kt.pt : '');
+      chip.addEventListener('click', () => addFocusTerm(kt.term));
+      ktBox.appendChild(chip);
+    });
+
+    // Renderizar inglês
+    const docHighlights = (state.marks.highlights || [])
+      .filter((h) => h.docId === doc.id && h.text)
+      .map((h) => h.text);
+
+    const paragraphs = String(doc.englishText || '').split(/\n+/).filter(Boolean);
+    paragraphs.forEach((pText) => {
+      const p = document.createElement('p');
+      if (state.readerMode === 'dict') {
+        appendDictionarySpans(p, pText);
+      } else {
+        appendHighlightedText(p, pText, docHighlights);
+      }
+      enBox.appendChild(p);
+    });
+
+    // Renderizar português
+    const ptParagraphs = String(doc.portugueseTranslation || '').split(/\n+/).filter(Boolean);
+    ptParagraphs.forEach((ptText) => {
+      ptBox.appendChild(elText('p', ptText));
+    });
+
+    updateReaderLangUI();
+    updateReaderModeUI();
+  }
+
+  function appendDictionarySpans(parent, paragraph) {
+    const tokens = paragraph.split(/([A-Za-zÀ-ÿ'-]+)/);
+    tokens.forEach((tok) => {
+      if (!tok) return;
+      if (/^[A-Za-zÀ-ÿ'-]+$/.test(tok)) {
+        const span = document.createElement('span');
+        span.className = 'rw';
+        span.textContent = tok;
+        span.dataset.word = tok;
+        span.dataset.sent = paragraph.slice(0, 280);
+        attachWordHoldHandlers(span);
+        parent.appendChild(span);
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+    });
+  }
+
+  function appendHighlightedText(parent, text, highlights) {
+    if (!highlights.length) {
+      parent.appendChild(document.createTextNode(text));
+      return;
+    }
+    const sorted = [...highlights].sort((a, b) => b.length - a.length);
+    let cursor = 0;
+    const lower = text.toLowerCase();
+
+    while (cursor < text.length) {
+      let bestIdx = -1;
+      let bestLen = 0;
+      for (const h of sorted) {
+        const idx = lower.indexOf(h.toLowerCase(), cursor);
+        if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
+          bestIdx = idx;
+          bestLen = h.length;
+        }
+      }
+      if (bestIdx === -1) {
+        parent.appendChild(document.createTextNode(text.slice(cursor)));
+        break;
+      }
+      if (bestIdx > cursor) {
+        parent.appendChild(document.createTextNode(text.slice(cursor, bestIdx)));
+      }
+      const mark = document.createElement('mark');
+      mark.className = 'hl';
+      mark.textContent = text.slice(bestIdx, bestIdx + bestLen);
+      parent.appendChild(mark);
+      cursor = bestIdx + bestLen;
+    }
+  }
+
+  function attachWordHoldHandlers(span) {
+    let holdTimer = null;
+    let moved = false;
+    let startX = 0;
+    let startY = 0;
+
+    const cancel = () => {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+      span.classList.remove('rw-holding');
+    };
+
+    span.addEventListener('pointerdown', (e) => {
+      if (state.readerMode !== 'dict') return;
+      moved = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      if (e.pointerType === 'mouse') {
+        return; // clique no mouse resolve no click
+      }
+      span.classList.add('rw-holding');
+      holdTimer = setTimeout(() => {
+        span.classList.remove('rw-holding');
+        if (!moved) lookupWord(span.dataset.word, span.dataset.sent);
+      }, 400);
+    });
+
+    span.addEventListener('pointermove', (e) => {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+        moved = true;
+        cancel();
+      }
+    });
+
+    span.addEventListener('pointerup', cancel);
+    span.addEventListener('pointercancel', cancel);
+    span.addEventListener('click', (e) => {
+      if (state.readerMode !== 'dict') return;
+      if (e.pointerType === 'mouse' || e.detail === 1) {
+        lookupWord(span.dataset.word, span.dataset.sent);
+      }
+    });
+  }
+
+  function updateReaderLangUI() {
+    $('rd-lang-en').classList.toggle('active-opt', state.readerLang === 'en');
+    $('rd-lang-pt').classList.toggle('active-opt', state.readerLang === 'pt');
+    $('rd-lang-both').classList.toggle('active-opt', state.readerLang === 'both');
+
+    $('rd-body-en').hidden = state.readerLang === 'pt';
+    $('rd-pt-wrap').hidden = state.readerLang === 'en';
+  }
+
+  function updateReaderModeUI() {
+    const isDict = state.readerMode === 'dict';
+    $('rd-mode-dict').classList.toggle('active-opt', isDict);
+    $('rd-mode-hl').classList.toggle('active-opt', !isDict);
+    $('rd-hl-btn').hidden = isDict;
+    $('rd-body-en').classList.toggle('mode-dict', isDict);
+    $('rd-body-en').classList.toggle('mode-hl', !isDict);
+    $('rd-meta').textContent = isDict
+      ? 'Modo Dicionário: segure em uma palavra no celular (ou clique no PC) para traduzir no contexto.'
+      : 'Modo Grifar: selecione um trecho normalmente e toque em "Grifar seleção".';
+  }
+
+  async function lookupWord(rawWord, context) {
+    const word = String(rawWord || '').replace(/^[^A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ]+$/g, '');
+    if (!word) return;
+    const key = word.toLowerCase();
+
+    $('dict-word').textContent = word;
+    $('dict-ipa').textContent = '';
+    $('dict-pt').textContent = 'Buscando tradução contextual...';
+    $('dict-tip').textContent = '';
+    $('dict-popover').hidden = false;
+
+    if (state.dictCache[key]) {
+      renderDictEntry(state.dictCache[key]);
+      return;
+    }
+
+    try {
+      const data = await apiCall('dict_lookup', { word, context });
+      const entry = data.entry || { word, pt: 'Sem tradução retornada', ipa: '', tip: '' };
+      state.dictCache[key] = entry;
+      localStorage.setItem(STORAGE_KEYS.dictCache, JSON.stringify(state.dictCache));
+      renderDictEntry(entry);
+    } catch (e) {
+      $('dict-pt').textContent = 'Erro: ' + e.message;
+    }
+  }
+
+  function renderDictEntry(entry) {
+    state.activeDictEntry = entry;
+    $('dict-word').textContent = entry.word || '';
+    $('dict-ipa').textContent = entry.ipa ? ' ' + entry.ipa : '';
+    $('dict-pt').textContent = entry.pt || '';
+    $('dict-tip').textContent = entry.tip || '';
+  }
+
+  function closeDictPopover() {
+    $('dict-popover').hidden = true;
+    state.activeDictEntry = null;
+  }
+
+  async function addFocusTerm(term) {
+    const clean = String(term || '').trim();
+    if (!clean) return;
+    const list = state.marks.focusTerms || [];
+    if (!list.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+      list.push(clean);
+      state.marks.focusTerms = list;
+      renderFocusTerms();
+      renderHud();
+      await saveMarks();
+      showToast('"' + clean + '" adicionado à próxima entrevista.');
+    } else {
+      showToast('Termo já está na fila.');
+    }
+  }
+
+  async function addHighlight(selectedText) {
+    const clean = String(selectedText || '').trim().slice(0, 320);
+    if (clean.length < 2) {
+      showToast('Selecione primeiro um trecho no texto em inglês.');
+      return;
+    }
+    state.marks.highlights = state.marks.highlights || [];
+    state.marks.highlights.unshift({
+      id: 'hl_' + Date.now(),
+      docId: state.activeDocId || '',
+      text: clean,
+      createdAt: new Date().toISOString()
+    });
+    window.getSelection().removeAllRanges();
+    renderHighlights();
+    renderActiveDoc();
+    await saveMarks();
+    showToast('Trecho grifado e sincronizado.');
+  }
+
+  function renderHighlights() {
+    const list = $('rd-hl-list');
+    clearChildren(list);
+    const items = state.marks.highlights || [];
+    if (!items.length) {
+      list.appendChild(elText('p', 'Nenhum trecho grifado ainda.', 'hint'));
+      return;
+    }
+    items.forEach((h, idx) => {
+      const row = document.createElement('div');
+      row.className = 'list-item';
+      const main = document.createElement('div');
+      main.className = 'list-item-main';
+      main.appendChild(elText('div', '“' + h.text + '”', 'list-item-title'));
+      const actions = document.createElement('div');
+      actions.className = 'btn-row';
+      const btnFocus = elText('button', 'Cobrar na entrevista', 'btn btn-sm btn-gold');
+      btnFocus.type = 'button';
+      btnFocus.addEventListener('click', () => addFocusTerm(h.text.slice(0, 60)));
+      const btnDel = elText('button', 'Excluir', 'btn btn-sm btn-danger');
+      btnDel.type = 'button';
+      btnDel.addEventListener('click', async () => {
+        state.marks.highlights.splice(idx, 1);
+        renderHighlights();
+        renderActiveDoc();
+        await saveMarks();
+      });
+      actions.appendChild(btnFocus);
+      actions.appendChild(btnDel);
+      row.appendChild(main);
+      row.appendChild(actions);
+      list.appendChild(row);
+    });
+  }
+
+  async function saveMarks() {
+    try {
+      await apiCall('marks_save', {
+        highlights: state.marks.highlights || [],
+        focusTerms: state.marks.focusTerms || []
+      });
+    } catch (e) {
+      showToast('Falha ao sincronizar marcações: ' + e.message);
+    }
+  }
+
+  /* ==================== ÁUDIO (TTS GEMINI + FALLBACK NAVEGADOR) ==================== */
+  function stopSpeaking() {
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  }
+
+  function playServerAudioOrFallback(audioPayload, text) {
+    state.lastAudioPayload = audioPayload || null;
+    state.lastSpokenText = text || '';
+    const badge = $('iv-tts-badge');
+
+    if (audioPayload && !audioPayload.fallbackTts && audioPayload.audioBase64) {
+      try {
+        const mime = String(audioPayload.mimeType || 'audio/wav');
+        let srcUrl = '';
+        if (mime.toLowerCase().includes('pcm') || mime.toLowerCase().includes('l16')) {
+          const rateMatch = mime.match(/rate=(\d+)/i);
+          const rate = rateMatch ? Number(rateMatch[1]) : 24000;
+          const wavBlob = pcmBase64ToWavBlob(audioPayload.audioBase64, rate);
+          srcUrl = URL.createObjectURL(wavBlob);
+        } else {
+          srcUrl = 'data:' + mime + ';base64,' + audioPayload.audioBase64;
+        }
+        const player = new Audio(srcUrl);
+        player.onerror = () => {
+          badge.textContent = 'VOZ: NAVEGADOR';
+          speakBrowser(text);
+        };
+        player.play().then(() => {
+          badge.textContent = 'VOZ: GEMINI';
+        }).catch(() => {
+          badge.textContent = 'VOZ: NAVEGADOR';
+          speakBrowser(text);
+        });
+        return;
+      } catch {}
+    }
+
+    badge.textContent = 'VOZ: NAVEGADOR';
+    speakBrowser(text);
+  }
+
+  function speakBrowser(text) {
+    if (!text || !('speechSynthesis' in window)) return;
+    stopSpeaking();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'en-US';
+    utter.rate = 0.94;
+    const voices = window.speechSynthesis.getVoices();
+    const enVoice = voices.find((v) => /^en-US/i.test(v.lang)) || voices.find((v) => /^en/i.test(v.lang));
+    if (enVoice) utter.voice = enVoice;
+    window.speechSynthesis.speak(utter);
+  }
+
+  function pcmBase64ToWavBlob(base64, sampleRate) {
+    const raw = atob(base64);
+    const dataLen = raw.length;
+    const buffer = new ArrayBuffer(44 + dataLen);
+    const view = new DataView(buffer);
+    const writeStr = (offset, s) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataLen, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataLen, true);
+    for (let i = 0; i < dataLen; i++) view.setUint8(44 + i, raw.charCodeAt(i));
+    return new Blob([buffer], { type: 'audio/wav' });
+  }
+
+  /* ==================== ENTREVISTA & GRAVAÇÃO ==================== */
+  async function startInterviewQuestion() {
+    stopSpeaking();
+    const btn = $('iv-start-btn');
+    setBusy(btn, true, 'GERANDO...');
+    try {
+      const data = await apiCall('interview_start', { week: state.settings.currentWeek || 1 });
+      const q = data.question || {};
+      state.currentQuestion = q.question || '';
+      $('iv-focus-tag').textContent = q.focusTag || 'ENTREVISTA';
+      $('iv-question-text').textContent = state.currentQuestion;
+      $('iv-hint-text').textContent = q.hintPt ? 'Dica: ' + q.hintPt : '';
+      $('iv-question-card').hidden = false;
+      $('iv-rec-btn').disabled = false;
+      $('iv-rec-status').textContent = 'Pronto para gravar (até 90 s).';
+      $('iv-rec-timer').textContent = '00:00 / 01:30';
+      startTimer();
+      playServerAudioOrFallback(data.audio, state.currentQuestion);
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  function pickAudioMime() {
+    if (!window.MediaRecorder) return '';
+    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+    return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+  }
+
+  async function toggleRecording() {
+    if (state.isRecording) {
+      stopRecording(false);
+      return;
+    }
+    if (!state.currentQuestion) {
+      showToast('Clique em Nova pergunta primeiro.');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      showToast('Gravação indisponível neste navegador. Use o envio por texto.');
+      return;
+    }
+    stopSpeaking();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = pickAudioMime();
+      const opts = mime ? { mimeType: mime, audioBitsPerSecond: 24000 } : { audioBitsPerSecond: 24000 };
+      const recorder = new MediaRecorder(stream, opts);
+      state.mediaStream = stream;
+      state.mediaRecorder = recorder;
+      state.audioChunks = [];
+      state.recSeconds = 0;
+      state.isRecording = true;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (state.audioChunks.length && !recorder._cancelled) {
+          const blob = new Blob(state.audioChunks, { type: mime || 'audio/webm' });
+          sendAudioBlob(blob, mime || 'audio/webm');
+        }
+      };
+
+      recorder.start();
+      $('iv-rec-btn').classList.add('recording');
+      $('iv-rec-btn').textContent = 'PARAR E ENVIAR';
+      $('iv-rec-status').textContent = 'Gravando... toque novamente para enviar.';
+      state.recInterval = setInterval(() => {
+        state.recSeconds++;
+        $('iv-rec-timer').textContent = formatMMSS(state.recSeconds) + ' / 01:30';
+        if (state.recSeconds >= MAX_REC_SEC) {
+          stopRecording(false);
+        }
+      }, 1000);
+    } catch {
+      showToast('Permissão de microfone negada ou indisponível.');
+    }
+  }
+
+  function stopRecording(cancel) {
+    clearInterval(state.recInterval);
+    state.recInterval = null;
+    state.isRecording = false;
+    const btn = $('iv-rec-btn');
+    btn.classList.remove('recording');
+    btn.textContent = 'FALAR / ENVIAR';
+    if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
+      state.mediaRecorder._cancelled = Boolean(cancel);
+      state.mediaRecorder.stop();
+    }
+    if (cancel && state.mediaStream) {
+      state.mediaStream.getTracks().forEach((t) => t.stop());
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = String(reader.result || '');
+        resolve(res.split(',')[1] || '');
+      };
+      reader.onerror = () => reject(new Error('Falha ao ler áudio.'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function sendAudioBlob(blob, mime) {
+    $('iv-rec-status').textContent = 'Compactando e enviando ao Gemini...';
+    $('iv-rec-btn').disabled = true;
+    try {
+      const b64 = await blobToBase64(blob);
+      if (b64.length > MAX_B64_CHARS) {
+        showToast('Áudio ficou pesado demais. Grave uma resposta mais curta.');
+        $('iv-rec-status').textContent = 'Tente gravar uma resposta até 60–90 s.';
+        return;
+      }
+      await submitInterviewTurn({ audioBase64: b64, audioMime: mime });
+    } catch (e) {
+      showToast(e.message);
+      $('iv-rec-status').textContent = 'Erro ao enviar áudio.';
+    } finally {
+      $('iv-rec-btn').disabled = !state.currentQuestion;
+    }
+  }
+
+  async function sendTextFallback() {
+    const text = $('iv-text-fallback').value.trim();
+    if (!state.currentQuestion) {
+      showToast('Gere uma pergunta primeiro.');
+      return;
+    }
+    if (text.length < 3) {
+      showToast('Escreva sua resposta em inglês.');
+      return;
+    }
+    const btn = $('iv-send-text-btn');
+    setBusy(btn, true, 'ENVIANDO...');
+    try {
+      await submitInterviewTurn({ textFallback: text });
+      $('iv-text-fallback').value = '';
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  async function submitInterviewTurn(media) {
+    const data = await apiCall('interview_turn', {
+      ...media,
+      history: state.history.slice(-6),
+      currentQuestion: state.currentQuestion,
+      week: state.settings.currentWeek || 1
+    });
+
+    const t = data.turn || {};
+    const prevQ = state.currentQuestion;
+    state.history.push({ q: prevQ, a: t.transcript || media.textFallback || '' });
+    if (t.scores) state.sessionScores.push(t.scores);
+    if (t.correctionPt) state.sessionNotes.push(String(t.correctionPt).slice(0, 120));
+
+    $('iv-turn-count').textContent = String(state.history.length);
+    $('iv-finish-btn').disabled = state.history.length === 0;
+    $('iv-transcript').textContent = t.transcript || media.textFallback || '—';
+    $('iv-reply').textContent = t.reply || '—';
+    $('iv-correction').textContent = t.correctionPt || '—';
+    $('iv-natural').textContent = t.naturalVersion || '—';
+
+    const sRow = $('iv-scores-row');
+    clearChildren(sRow);
+    const sc = t.scores || {};
+    [
+      ['NOTA', sc.overall],
+      ['PRONÚNCIA', sc.pronunciation],
+      ['GRAMÁTICA', sc.grammar],
+      ['CLAREZA', sc.clarity],
+      ['TÉCNICO', sc.technical]
+    ].forEach(([label, val], i) => {
+      const b = elText('span', label + ': ' + (val != null ? Number(val).toFixed(1) : '--'), i === 0 ? 'badge badge-gold' : 'badge');
+      sRow.appendChild(b);
+    });
+    $('iv-feedback-card').hidden = false;
+
+    renderSessionHistory();
+
+    if (t.nextQuestion) {
+      state.currentQuestion = t.nextQuestion;
+      $('iv-question-text').textContent = t.nextQuestion;
+      $('iv-hint-text').textContent = 'Pergunta de continuação baseada na sua resposta.';
+    }
+    $('iv-rec-status').textContent = 'Feedback recebido! Grave a próxima resposta.';
+    $('iv-rec-timer').textContent = '00:00 / 01:30';
+
+    const spoken = [t.reply || '', t.nextQuestion || ''].join(' ').trim();
+    playServerAudioOrFallback(data.audio, spoken);
+  }
+
+  function renderSessionHistory() {
+    const list = $('iv-history-list');
+    clearChildren(list);
+    state.history.slice().reverse().forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'inner-card';
+      row.appendChild(elText('div', 'P: ' + item.q, 'hint'));
+      row.appendChild(elText('div', 'R' + (state.history.length - idx) + ': ' + item.a, 'fb-text'));
+      list.appendChild(row);
+    });
+  }
+
+  async function finishInterviewSession() {
+    if (!state.sessionScores.length) {
+      showToast('Complete ao menos um turno antes de salvar.');
+      return;
+    }
+    const avg = (field) => {
+      const vals = state.sessionScores.map((s) => Number(s[field] || 0));
+      return Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+    };
+    const minutes = Math.max(1, Math.round(state.timerSec / 60));
+    const payload = {
+      week: state.settings.currentWeek || 1,
+      minutes,
+      scores: {
+        overall: avg('overall'),
+        pronunciation: avg('pronunciation'),
+        grammar: avg('grammar'),
+        clarity: avg('clarity'),
+        technical: avg('technical')
+      },
+      notes: state.sessionNotes.slice(-2).join(' | ').slice(0, 290)
+    };
+
+    const btn = $('iv-finish-btn');
+    setBusy(btn, true, 'SALVANDO...');
+    try {
+      const data = await apiCall('session_finish', payload);
+      state.report = data.report;
+      state.history = [];
+      state.sessionScores = [];
+      state.sessionNotes = [];
+      state.timerSec = 0;
+      $('hud-timer').textContent = '00:00';
+      stopTimer();
+      $('iv-turn-count').textContent = '0';
+      $('iv-finish-btn').disabled = true;
+      renderAll();
+      showToast('Sessão salva! Nota média: ' + payload.scores.overall.toFixed(1) + '/10.');
+    } catch (e) {
+      showToast(e.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  /* ==================== VÍDEOS YOUTUBE ==================== */
+  function openYouTubeSearch(query) {
+    const clean = String(query || '').trim();
+    if (!clean) return;
+    const url = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(clean);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  function renderCuratedVideos() {
+    const list = $('vid-list');
+    clearChildren(list);
+    CURATED_VIDEOS.forEach((v) => {
+      const row = document.createElement('div');
+      row.className = 'list-item';
+      const main = document.createElement('div');
+      main.className = 'list-item-main';
+      main.appendChild(elText('div', v.title, 'list-item-title'));
+      main.appendChild(elText('div', v.desc, 'hint'));
+      const btn = elText('button', 'Abrir no YouTube ↗', 'btn btn-sm btn-primary');
+      btn.type = 'button';
+      btn.addEventListener('click', () => openYouTubeSearch(v.query));
+      row.appendChild(main);
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+  }
+
+  /* ==================== RELATÓRIO ==================== */
+  async function refreshReport() {
+    try {
+      const data = await apiCall('report_get');
+      state.report = data.report;
+      renderHud();
+      renderReport();
+    } catch (e) {
+      showToast(e.message);
+    }
+  }
+
+  function renderReport() {
+    const rep = state.report;
+    $('rep-today').textContent = (rep.todayMinutes || 0) + ' min';
+    $('rep-goal').textContent = (rep.dailyGoalMin || 30) + ' min';
+    $('rep-avg').textContent = rep.avgScore > 0 ? rep.avgScore.toFixed(1) + ' / 10' : '-- / 10';
+    $('rep-total').textContent = String(rep.totalSessions || 0);
+    $('rep-rec').textContent = rep.recommendation || '';
+
+    const tbody = $('rep-tbody');
+    clearChildren(tbody);
+    const rows = rep.recent || [];
+    if (!rows.length) {
+      const tr = document.createElement('tr');
+      const td = elText('td', 'Nenhuma sessão salva ainda.');
+      td.colSpan = 5;
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    rows.forEach((r) => {
+      const tr = document.createElement('tr');
+      tr.appendChild(elText('td', r.date, 'mono'));
+      tr.appendChild(elText('td', 'S' + r.week, 'mono'));
+      tr.appendChild(elText('td', String(r.minutes), 'mono'));
+      tr.appendChild(elText('td', Number(r.score || 0).toFixed(1), 'mono'));
+      tr.appendChild(elText('td', r.notes || '—'));
+      tbody.appendChild(tr);
+    });
+  }
+
+  /* ==================== EVENTOS ==================== */
+  function bindEvents() {
+    // Auth
+    $('auth-toggle-url').addEventListener('click', () => {
+      $('auth-endpoint-wrap').hidden = !$('auth-endpoint-wrap').hidden;
+    });
+    $('auth-clear-url').addEventListener('click', () => {
+      state.endpoint = '';
+      localStorage.removeItem(STORAGE_KEYS.endpoint);
+      $('auth-endpoint').value = '';
+      updateEndpointBadge();
+      showToast('URL removida deste navegador.');
+    });
+    $('auth-keypad').addEventListener('click', (e) => {
+      const key = e.target.dataset && e.target.dataset.key;
+      if (!key) return;
+      const input = $('auth-pin');
+      if (key === 'clear') input.value = '';
+      else if (key === 'back') input.value = input.value.slice(0, -1);
+      else if (input.value.length < 6) input.value += key;
+    });
+    $('auth-pin').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') handleLogin();
+    });
+    $('auth-submit').addEventListener('click', handleLogin);
+
+    // Header HUD
+    $('hud-timer-toggle').addEventListener('click', toggleTimer);
+    $('hud-theme-btn').addEventListener('click', async () => {
+      const next = THEMES[(THEMES.indexOf(state.theme) + 1) % THEMES.length];
+      applyTheme(next);
+      try {
+        await apiCall('settings_save', { theme: next });
+        state.settings.theme = next;
+      } catch {}
+    });
+    $('hud-lock-btn').addEventListener('click', () => lockSession());
+
+    $('nav-tabs').addEventListener('click', (e) => {
+      const tab = e.target.dataset && e.target.dataset.tab;
+      if (tab) switchTab(tab);
+    });
+
+    // Painel
+    $('btn-go-interview').addEventListener('click', () => switchTab('interview'));
+    $('btn-go-reader').addEventListener('click', () => switchTab('reader'));
+    $('hud-save-settings').addEventListener('click', async () => {
+      const dailyGoalMin = Number($('hud-goal-input').value || 30);
+      const currentWeek = Number($('hud-week-select').value || 1);
+      try {
+        const data = await apiCall('settings_save', { dailyGoalMin, currentWeek });
+        state.settings = data.settings;
+        state.report.dailyGoalMin = data.settings.dailyGoalMin;
+        renderHud();
+        showToast('Configuração salva na nuvem.');
+      } catch (e) {
+        showToast(e.message);
+      }
+    });
+
+    // Entrevista
+    $('iv-start-btn').addEventListener('click', startInterviewQuestion);
+    $('iv-finish-btn').addEventListener('click', finishInterviewSession);
+    $('iv-replay-btn').addEventListener('click', () => {
+      playServerAudioOrFallback(state.lastAudioPayload, state.lastSpokenText || state.currentQuestion);
+    });
+    $('iv-rec-btn').addEventListener('click', toggleRecording);
+    $('iv-send-text-btn').addEventListener('click', sendTextFallback);
+
+    // Leitor Kindle
+    $('rd-gen-btn').addEventListener('click', generateReaderDoc);
+    $('rd-refresh-btn').addEventListener('click', () => loadReaderList(false));
+    $('rd-doc-select').addEventListener('change', (e) => {
+      state.activeDocId = e.target.value;
+      renderActiveDoc();
+    });
+    $('rd-font-dec').addEventListener('click', () => applyReaderSize(state.readerSize - 2));
+    $('rd-font-inc').addEventListener('click', () => applyReaderSize(state.readerSize + 2));
+    $('rd-lang-en').addEventListener('click', () => { state.readerLang = 'en'; updateReaderLangUI(); });
+    $('rd-lang-pt').addEventListener('click', () => { state.readerLang = 'pt'; updateReaderLangUI(); });
+    $('rd-lang-both').addEventListener('click', () => { state.readerLang = 'both'; updateReaderLangUI(); });
+    $('rd-mode-dict').addEventListener('click', () => { state.readerMode = 'dict'; renderActiveDoc(); });
+    $('rd-mode-hl').addEventListener('click', () => { state.readerMode = 'hl'; closeDictPopover(); renderActiveDoc(); });
+    $('rd-hl-btn').addEventListener('click', () => addHighlight(window.getSelection().toString()));
+    $('rd-body-en').addEventListener('contextmenu', (e) => {
+      if (state.readerMode === 'dict') e.preventDefault();
+    });
+
+    // Dicionário Popover
+    $('dict-close-btn').addEventListener('click', closeDictPopover);
+    $('dict-speak-btn').addEventListener('click', () => {
+      if (state.activeDictEntry) speakBrowser(state.activeDictEntry.word);
+    });
+    $('dict-hl-btn').addEventListener('click', () => {
+      if (state.activeDictEntry) addHighlight(state.activeDictEntry.word);
+    });
+    $('dict-focus-btn').addEventListener('click', () => {
+      if (state.activeDictEntry) addFocusTerm(state.activeDictEntry.word);
+    });
+
+    // Fontes
+    $('src-file').addEventListener('change', handleSourceFile);
+    $('src-save-btn').addEventListener('click', handleSaveSource);
+
+    // Vídeos
+    $('vid-search-btn').addEventListener('click', () => openYouTubeSearch($('vid-search-input').value));
+    $('vid-search-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') openYouTubeSearch($('vid-search-input').value);
+    });
+
+    // Relatório
+    $('rep-refresh-btn').addEventListener('click', refreshReport);
+  }
+})();
