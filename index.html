@@ -30,13 +30,15 @@
       <div class="auth-endpoint-box">
         <div class="auth-endpoint-row">
           <span id="auth-endpoint-status" class="badge">SERVIDOR: NÃO CONFIGURADO</span>
-          <button type="button" id="auth-toggle-url" class="btn btn-sm">Colar URL</button>
+          <button type="button" id="auth-toggle-url" class="btn btn-sm">Configurar URL</button>
         </div>
         <div id="auth-endpoint-wrap" class="auth-endpoint-wrap" hidden>
           <label for="auth-endpoint" class="field-label">URL do Web App (termina em /exec)</label>
-          <input id="auth-endpoint" type="password" class="input" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" spellcheck="false">
-          <div class="btn-row">
-            <button type="button" id="auth-clear-url" class="btn btn-sm btn-danger">Apagar URL salva</button>
+          <input id="auth-endpoint" type="url" inputmode="url" class="input" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" spellcheck="false">
+          <div class="btn-row top-gap">
+            <button type="button" id="auth-paste-url" class="btn btn-sm">Colar</button>
+            <button type="button" id="auth-save-url" class="btn btn-sm btn-primary">Salvar URL</button>
+            <button type="button" id="auth-clear-url" class="btn btn-sm btn-danger">Apagar</button>
           </div>
           <p class="hint">Salva apenas neste navegador. Nunca sobe para o GitHub.</p>
         </div>
@@ -421,4 +423,101 @@
           <line x1="12" y1="20" x2="12" y2="22"/>
           <line x1="8" y1="22" x2="16" y2="22"/>
         </svg>
-        
+        <span>Entrevista</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="reader">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 5h7l2 2 2-2h7v14h-7l-2 2-2-2H3z"/>
+          <line x1="12" y1="7" x2="12" y2="21"/>
+        </svg>
+        <span>Leitor</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="sources">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 3h9l4 4v14H6z"/>
+          <polyline points="15 3 15 7 19 7"/>
+          <line x1="9" y1="12" x2="16" y2="12"/>
+          <line x1="9" y1="16" x2="16" y2="16"/>
+        </svg>
+        <span>Fontes</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="videos">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14"/>
+          <polygon points="10,9 16,12 10,15"/>
+        </svg>
+        <span>Vídeos</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="report">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <line x1="4" y1="20" x2="20" y2="20"/>
+          <rect x="5" y="12" width="3" height="8"/>
+          <rect x="10.5" y="7" width="3" height="13"/>
+          <rect x="16" y="4" width="3" height="16"/>
+        </svg>
+        <span>Relatório</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== MODO LEITURA PAGINADO (TELA CHEIA) ==================== -->
+  <section id="book-overlay" class="book-overlay" role="dialog" aria-modal="true" aria-label="Modo leitura paginado" hidden>
+    <header class="book-topbar">
+      <button type="button" id="book-exit-btn" class="btn btn-sm">← Sair</button>
+      <div class="book-tools">
+        <button type="button" id="book-font-dec" class="btn btn-sm" aria-label="Diminuir letra">A-</button>
+        <button type="button" id="book-font-inc" class="btn btn-sm" aria-label="Aumentar letra">A+</button>
+        <button type="button" id="book-lang-en" class="btn btn-sm active-opt">EN</button>
+        <button type="button" id="book-lang-pt" class="btn btn-sm">PT</button>
+        <button type="button" id="book-lang-both" class="btn btn-sm">EN+PT</button>
+        <button type="button" id="book-mode-dict" class="btn btn-sm active-opt" title="Dicionário">Dic</button>
+        <button type="button" id="book-mode-hl" class="btn btn-sm" title="Grifar">Grifar</button>
+        <button type="button" id="book-hl-btn" class="btn btn-sm btn-gold" hidden>Salvar grifo</button>
+        <button type="button" id="book-theme-btn" class="btn btn-sm" title="Alternar tema">TEMA</button>
+      </div>
+    </header>
+
+    <div id="book-stage" class="book-stage">
+      <button type="button" id="book-prev-edge" class="book-gutter-btn" aria-label="Página anterior">‹</button>
+      <div id="book-viewport" class="book-viewport">
+        <div id="book-columns" class="book-columns mode-dict"></div>
+      </div>
+      <button type="button" id="book-next-edge" class="book-gutter-btn" aria-label="Próxima página">›</button>
+    </div>
+
+    <footer class="book-footer">
+      <button type="button" id="book-prev-btn" class="btn btn-sm" aria-label="Página anterior">‹</button>
+      <div class="book-progress-wrap">
+        <div class="book-progress-track">
+          <div id="book-progress-fill" class="book-progress-fill"></div>
+        </div>
+        <div class="book-footer-meta mono">
+          <span id="book-doc-title-mini" class="book-title-mini"></span>
+          <span id="book-page-label">Página 1 / 1</span>
+        </div>
+      </div>
+      <button type="button" id="book-next-btn" class="btn btn-sm" aria-label="Próxima página">›</button>
+    </footer>
+  </section>
+
+  <!-- ==================== POPOVER DO DICIONÁRIO ==================== -->
+  <div id="dict-popover" class="dict-popover panel" role="dialog" aria-label="Dicionário contextual" hidden>
+    <div class="section-head">
+      <div>
+        <strong id="dict-word" class="mono dict-head-word"></strong>
+        <span id="dict-ipa" class="hint mono"></span>
+      </div>
+      <button type="button" id="dict-close-btn" class="btn btn-sm" aria-label="Fechar dicionário">✕</button>
+    </div>
+    <p id="dict-pt" class="dict-pt"></p>
+    <p id="dict-tip" class="hint"></p>
+    <div class="btn-row top-gap">
+      <button type="button" id="dict-speak-btn" class="btn btn-sm">Ouvir (EN)</button>
+      <button type="button" id="dict-hl-btn" class="btn btn-sm">Grifar palavra</button>
+      <button type="button" id="dict-focus-btn" class="btn btn-sm btn-gold">Cobrar na entrevista</button>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

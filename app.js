@@ -93,6 +93,11 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function on(id, event, handler) {
+    const el = $(id);
+    if (el) el.addEventListener(event, handler);
+  }
+
   /* ==================== INICIALIZAÇÃO ==================== */
   document.addEventListener('DOMContentLoaded', () => {
     registerServiceWorker();
@@ -102,6 +107,10 @@
     renderCuratedVideos();
     bindEvents();
     updateEndpointBadge();
+
+    if (!$('rd-book-btn') || !$('book-overlay')) {
+      showToast('Atualize o index.html no GitHub e recarregue (Ctrl+Shift+R).');
+    }
 
     if (state.endpoint && state.token) {
       enterApp();
@@ -134,10 +143,11 @@
   let toastTimer = null;
   function showToast(msg) {
     const el = $('toast');
+    if (!el) return;
     el.textContent = msg;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 3400);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3600);
   }
 
   function setBusy(btn, busy, labelBusy) {
@@ -180,6 +190,7 @@
   }
 
   function clearChildren(el) {
+    if (!el) return;
     while (el.firstChild) el.removeChild(el.firstChild);
   }
 
@@ -217,7 +228,8 @@
   }
 
   function handlePopState(event) {
-    if (!state.token || $('auth-screen').hidden === false) {
+    const authScreen = $('auth-screen');
+    if (!state.token || (authScreen && authScreen.hidden === false)) {
       return;
     }
     const st = event.state;
@@ -270,54 +282,116 @@
     return data;
   }
 
-  /* ==================== AUTENTICAÇÃO E PÂNICO ==================== */
+  /* ==================== AUTENTICAÇÃO E URL DO SERVIDOR ==================== */
   function showAuth(msg) {
     closeBookModeUI();
     closeDictPopoverUI();
-    $('app-shell').hidden = true;
-    $('auth-screen').hidden = false;
-    $('auth-pin').value = '';
+    const shell = $('app-shell');
+    const auth = $('auth-screen');
+    if (shell) shell.hidden = true;
+    if (auth) auth.hidden = false;
+    const pin = $('auth-pin');
+    if (pin) pin.value = '';
     const err = $('auth-error');
-    if (msg) {
-      err.textContent = msg;
-      err.hidden = false;
-    } else {
-      err.hidden = true;
+    if (err) {
+      if (msg) {
+        err.textContent = msg;
+        err.hidden = false;
+      } else {
+        err.hidden = true;
+      }
     }
     updateEndpointBadge();
   }
 
-  function updateEndpointBadge() {
+  function updateEndpointBadge(forceOpen) {
     const badge = $('auth-endpoint-status');
     const wrap = $('auth-endpoint-wrap');
+    const toggle = $('auth-toggle-url');
+    const input = $('auth-endpoint');
+    if (!badge || !wrap || !input) return;
+
     if (state.endpoint) {
       badge.textContent = 'SERVIDOR: CONFIGURADO';
       badge.classList.add('badge-gold');
-      $('auth-endpoint').value = state.endpoint;
-      wrap.hidden = true;
+      input.value = state.endpoint;
+      wrap.hidden = forceOpen ? false : true;
     } else {
       badge.textContent = 'SERVIDOR: NÃO CONFIGURADO';
       badge.classList.remove('badge-gold');
       wrap.hidden = false;
     }
+
+    if (toggle) {
+      toggle.textContent = wrap.hidden ? (state.endpoint ? 'Editar URL' : 'Configurar URL') : 'Fechar';
+    }
+  }
+
+  function saveEndpointValue(raw) {
+    const url = String(raw || '').trim();
+    if (!url) {
+      showAuth('Cole a URL do Web App antes de salvar.');
+      return false;
+    }
+    if (!isValidEndpoint(url)) {
+      showAuth('URL inválida. Ela deve começar com https://script.google.com/macros/s/ e terminar em /exec.');
+      return false;
+    }
+    state.endpoint = url;
+    localStorage.setItem(STORAGE_KEYS.endpoint, url);
+    const err = $('auth-error');
+    if (err) err.hidden = true;
+    updateEndpointBadge(false);
+    showToast('URL do servidor salva neste aparelho.');
+    return true;
+  }
+
+  async function pasteEndpointFromClipboard() {
+    const input = $('auth-endpoint');
+    const wrap = $('auth-endpoint-wrap');
+    if (wrap) wrap.hidden = false;
+
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      showToast('Segure dentro do campo acima e toque em Colar.');
+      return;
+    }
+    try {
+      const text = String((await navigator.clipboard.readText()) || '').trim();
+      if (!text) {
+        showToast('Área de transferência vazia.');
+        return;
+      }
+      if (input) input.value = text;
+      saveEndpointValue(text);
+    } catch {
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      showToast('Permissão de leitura negada. Segure no campo e toque em Colar.');
+    }
   }
 
   async function handleLogin() {
-    const typedUrl = $('auth-endpoint').value.trim();
-    if (typedUrl) {
-      if (!isValidEndpoint(typedUrl)) {
-        showAuth('URL inválida. Ela deve começar com https://script.google.com/macros/s/ e terminar em /exec.');
-        return;
-      }
-      state.endpoint = typedUrl;
-      localStorage.setItem(STORAGE_KEYS.endpoint, typedUrl);
-      updateEndpointBadge();
+    const wrap = $('auth-endpoint-wrap');
+    const input = $('auth-endpoint');
+    const typedUrl = input ? input.value.trim() : '';
+
+    if (!state.endpoint || (wrap && !wrap.hidden && typedUrl && typedUrl !== state.endpoint)) {
+      if (!saveEndpointValue(typedUrl)) return;
     }
     if (!state.endpoint) {
+      updateEndpointBadge(true);
       showAuth('Cole a URL do Web App antes de entrar.');
       return;
     }
-    const pin = $('auth-pin').value.trim();
+
+    const pinEl = $('auth-pin');
+    const pin = pinEl ? pinEl.value.trim() : '';
     if (!/^\d{6}$/.test(pin)) {
       showAuth('Digite um PIN numérico de 6 dígitos.');
       return;
@@ -325,12 +399,13 @@
 
     const btn = $('auth-submit');
     setBusy(btn, true, 'VALIDANDO...');
-    $('auth-error').hidden = true;
+    const err = $('auth-error');
+    if (err) err.hidden = true;
     try {
       const data = await apiCall('auth', { pin }, true);
       state.token = data.token;
       localStorage.setItem(STORAGE_KEYS.token, data.token);
-      $('auth-pin').value = '';
+      if (pinEl) pinEl.value = '';
       await enterApp();
     } catch (e) {
       showAuth(e.message);
@@ -377,7 +452,8 @@
     state.sessionScores = [];
     state.sessionNotes = [];
 
-    if ($('iv-angle-select')) $('iv-angle-select').value = 'random';
+    const angleSel = $('iv-angle-select');
+    if (angleSel) angleSel.value = 'random';
 
     localStorage.removeItem(STORAGE_KEYS.token);
     sessionStorage.removeItem(STORAGE_KEYS.token);
@@ -395,8 +471,10 @@
   }
 
   async function enterApp() {
-    $('auth-screen').hidden = true;
-    $('app-shell').hidden = false;
+    const auth = $('auth-screen');
+    const shell = $('app-shell');
+    if (auth) auth.hidden = true;
+    if (shell) shell.hidden = false;
     applyTabUI('hud');
     replaceNavState({ tab: 'hud', bookOpen: false, dictOpen: false });
     try {
@@ -426,10 +504,12 @@
   function startTimer() {
     if (state.timerRunning) return;
     state.timerRunning = true;
-    $('hud-timer-toggle').classList.add('active-opt');
+    const toggle = $('hud-timer-toggle');
+    if (toggle) toggle.classList.add('active-opt');
     state.timerInterval = setInterval(() => {
       state.timerSec++;
-      $('hud-timer').textContent = formatMMSS(state.timerSec);
+      const t = $('hud-timer');
+      if (t) t.textContent = formatMMSS(state.timerSec);
     }, 1000);
   }
 
@@ -437,7 +517,8 @@
     state.timerRunning = false;
     clearInterval(state.timerInterval);
     state.timerInterval = null;
-    $('hud-timer-toggle').classList.remove('active-opt');
+    const toggle = $('hud-timer-toggle');
+    if (toggle) toggle.classList.remove('active-opt');
   }
 
   /* ==================== RENDERIZAÇÃO GERAL ==================== */
@@ -456,7 +537,8 @@
 
   function switchTab(tabName) {
     if (!VALID_TABS.includes(tabName)) return;
-    if (state.activeTab === tabName && !state.bookOpen && $('dict-popover').hidden) return;
+    const pop = $('dict-popover');
+    if (state.activeTab === tabName && !state.bookOpen && (!pop || pop.hidden)) return;
     closeDictPopoverUI();
     if (state.bookOpen) closeBookModeUI();
     applyTabUI(tabName);
@@ -596,12 +678,14 @@
   }
 
   function clearReaderView() {
-    $('rd-title').textContent = 'Nenhum texto aberto';
+    const title = $('rd-title');
+    if (title) title.textContent = 'Nenhum texto aberto';
     clearChildren($('rd-keyterms'));
     clearChildren($('rd-body-en'));
     clearChildren($('rd-body-pt'));
     clearChildren($('book-columns'));
-    $('rd-pt-wrap').hidden = true;
+    const ptWrap = $('rd-pt-wrap');
+    if (ptWrap) ptWrap.hidden = true;
     clearChildren($('rd-doc-select'));
   }
 
@@ -642,6 +726,7 @@
 
   function renderReaderSelect() {
     const sel = $('rd-doc-select');
+    if (!sel) return;
     clearChildren(sel);
     if (!state.readerTexts.length) {
       const opt = elText('option', 'Nenhum texto salvo ainda');
@@ -662,6 +747,7 @@
     const enBox = $('rd-body-en');
     const ptBox = $('rd-body-pt');
     const ktBox = $('rd-keyterms');
+    if (!enBox || !ptBox || !ktBox) return;
     clearChildren(enBox);
     clearChildren(ptBox);
     clearChildren(ktBox);
@@ -815,33 +901,65 @@
   }
 
   function updateReaderLangUI() {
-    ['rd-lang-en', 'book-lang-en'].forEach((id) => $(id).classList.toggle('active-opt', state.readerLang === 'en'));
-    ['rd-lang-pt', 'book-lang-pt'].forEach((id) => $(id).classList.toggle('active-opt', state.readerLang === 'pt'));
-    ['rd-lang-both', 'book-lang-both'].forEach((id) => $(id).classList.toggle('active-opt', state.readerLang === 'both'));
+    ['rd-lang-en', 'book-lang-en'].forEach((id) => {
+      const node = $(id);
+      if (node) node.classList.toggle('active-opt', state.readerLang === 'en');
+    });
+    ['rd-lang-pt', 'book-lang-pt'].forEach((id) => {
+      const node = $(id);
+      if (node) node.classList.toggle('active-opt', state.readerLang === 'pt');
+    });
+    ['rd-lang-both', 'book-lang-both'].forEach((id) => {
+      const node = $(id);
+      if (node) node.classList.toggle('active-opt', state.readerLang === 'both');
+    });
 
-    $('rd-body-en').hidden = state.readerLang === 'pt';
-    $('rd-pt-wrap').hidden = state.readerLang === 'en';
+    const en = $('rd-body-en');
+    const pt = $('rd-pt-wrap');
+    if (en) en.hidden = state.readerLang === 'pt';
+    if (pt) pt.hidden = state.readerLang === 'en';
   }
 
   function updateReaderModeUI() {
     const isDict = state.readerMode === 'dict';
-    ['rd-mode-dict', 'book-mode-dict'].forEach((id) => $(id).classList.toggle('active-opt', isDict));
-    ['rd-mode-hl', 'book-mode-hl'].forEach((id) => $(id).classList.toggle('active-opt', !isDict));
-    $('rd-hl-btn').hidden = isDict;
-    $('book-hl-btn').hidden = isDict;
+    ['rd-mode-dict', 'book-mode-dict'].forEach((id) => {
+      const node = $(id);
+      if (node) node.classList.toggle('active-opt', isDict);
+    });
+    ['rd-mode-hl', 'book-mode-hl'].forEach((id) => {
+      const node = $(id);
+      if (node) node.classList.toggle('active-opt', !isDict);
+    });
+    const rdHl = $('rd-hl-btn');
+    const bkHl = $('book-hl-btn');
+    if (rdHl) rdHl.hidden = isDict;
+    if (bkHl) bkHl.hidden = isDict;
 
-    $('rd-body-en').classList.toggle('mode-dict', isDict);
-    $('rd-body-en').classList.toggle('mode-hl', !isDict);
-    $('book-columns').classList.toggle('mode-dict', isDict);
-    $('book-columns').classList.toggle('mode-hl', !isDict);
+    const rdEn = $('rd-body-en');
+    if (rdEn) {
+      rdEn.classList.toggle('mode-dict', isDict);
+      rdEn.classList.toggle('mode-hl', !isDict);
+    }
+    const bkCols = $('book-columns');
+    if (bkCols) {
+      bkCols.classList.toggle('mode-dict', isDict);
+      bkCols.classList.toggle('mode-hl', !isDict);
+    }
 
-    $('rd-meta').textContent = isDict
-      ? 'Modo Dicionário: segure em uma palavra no celular (ou clique no PC) para traduzir no contexto.'
-      : 'Modo Grifar: selecione um trecho normalmente e toque em "Grifar seleção".';
+    const meta = $('rd-meta');
+    if (meta) {
+      meta.textContent = isDict
+        ? 'Modo Dicionário: segure em uma palavra no celular (ou clique no PC) para traduzir no contexto.'
+        : 'Modo Grifar: selecione um trecho normalmente e toque em "Grifar seleção".';
+    }
   }
 
   /* ==================== MODO LEITURA PAGINADO ==================== */
   function openBookMode() {
+    if (!$('book-overlay')) {
+      showToast('Atualize o index.html no GitHub para ativar o Modo leitura.');
+      return;
+    }
     if (!getActiveDoc()) {
       showToast('Gere ou selecione um texto antes de abrir o modo leitura.');
       return;
@@ -853,11 +971,13 @@
 
   function openBookModeUI() {
     const doc = getActiveDoc();
-    if (!doc) return;
+    const ov = $('book-overlay');
+    if (!doc || !ov) return;
     state.bookOpen = true;
     document.body.classList.add('book-open');
-    $('book-overlay').hidden = false;
-    $('book-doc-title-mini').textContent = doc.title;
+    ov.hidden = false;
+    const mini = $('book-doc-title-mini');
+    if (mini) mini.textContent = doc.title;
     renderBookContent(false);
   }
 
@@ -877,12 +997,14 @@
   function closeBookModeUI() {
     state.bookOpen = false;
     document.body.classList.remove('book-open');
-    $('book-overlay').hidden = true;
+    const ov = $('book-overlay');
+    if (ov) ov.hidden = true;
   }
 
   function renderBookContent(keepRatio) {
     const doc = getActiveDoc();
     const cols = $('book-columns');
+    if (!cols) return;
     clearChildren(cols);
     if (!doc) return;
 
@@ -928,6 +1050,7 @@
     if (!state.bookOpen) return;
     const vp = $('book-viewport');
     const cols = $('book-columns');
+    if (!vp || !cols) return;
     const w = Math.floor(vp.getBoundingClientRect().width);
     const h = Math.floor(vp.getBoundingClientRect().height);
     if (w < 80 || h < 80) return;
@@ -967,12 +1090,15 @@
     if (!state.bookOpen) return;
     const clamped = Math.max(0, Math.min(state.bookTotalPages - 1, target));
     if (clamped === state.bookPage) return;
-    if (!$('dict-popover').hidden) {
+    const pop = $('dict-popover');
+    if (pop && !pop.hidden) {
       requestCloseDict();
     }
     state.bookPage = clamped;
-    $('book-viewport').scrollLeft = 0;
-    $('book-columns').style.transform = 'translateX(-' + (state.bookPage * state.bookStride) + 'px)';
+    const vp = $('book-viewport');
+    const cols = $('book-columns');
+    if (vp) vp.scrollLeft = 0;
+    if (cols) cols.style.transform = 'translateX(-' + (state.bookPage * state.bookStride) + 'px)';
     updateBookFooterUI();
   }
 
@@ -980,19 +1106,26 @@
     const cur = state.bookPage + 1;
     const total = Math.max(1, state.bookTotalPages);
     const pct = total > 1 ? Math.round((cur / total) * 100) : 100;
-    $('book-page-label').textContent = 'Página ' + cur + ' / ' + total;
-    $('book-progress-fill').style.width = pct + '%';
+    const label = $('book-page-label');
+    const fill = $('book-progress-fill');
+    if (label) label.textContent = 'Página ' + cur + ' / ' + total;
+    if (fill) fill.style.width = pct + '%';
 
     const atStart = state.bookPage <= 0;
     const atEnd = state.bookPage >= total - 1;
-    $('book-prev-btn').disabled = atStart;
-    $('book-prev-edge').disabled = atStart;
-    $('book-next-btn').disabled = atEnd;
-    $('book-next-edge').disabled = atEnd;
+    ['book-prev-btn', 'book-prev-edge'].forEach((id) => {
+      const b = $(id);
+      if (b) b.disabled = atStart;
+    });
+    ['book-next-btn', 'book-next-edge'].forEach((id) => {
+      const b = $(id);
+      if (b) b.disabled = atEnd;
+    });
   }
 
   function bindBookSwipe() {
     const stage = $('book-stage');
+    if (!stage) return;
     let startX = 0;
     let startY = 0;
     let startTime = 0;
@@ -1004,7 +1137,6 @@
         return;
       }
       const x = e.touches[0].clientX;
-      // Preserva a borda esquerda/direita para o gesto de voltar nativo do celular
       if (x <= 28 || x >= window.innerWidth - 28) {
         tracking = false;
         return;
@@ -1034,13 +1166,15 @@
     const word = String(rawWord || '').replace(/^[^A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ]+$/g, '');
     if (!word) return;
     const key = word.toLowerCase();
-    const wasHidden = $('dict-popover').hidden;
+    const pop = $('dict-popover');
+    if (!pop) return;
+    const wasHidden = pop.hidden;
 
     $('dict-word').textContent = word;
     $('dict-ipa').textContent = '';
     $('dict-pt').textContent = 'Buscando tradução contextual...';
     $('dict-tip').textContent = '';
-    $('dict-popover').hidden = false;
+    pop.hidden = false;
 
     if (wasHidden) {
       pushNavState({ tab: state.activeTab, bookOpen: state.bookOpen, dictOpen: true });
@@ -1079,7 +1213,8 @@
   }
 
   function closeDictPopoverUI() {
-    $('dict-popover').hidden = true;
+    const pop = $('dict-popover');
+    if (pop) pop.hidden = true;
     state.activeDictEntry = null;
   }
 
@@ -1214,26 +1349,34 @@
 
         const player = new Audio(srcUrl);
         state.audioPlayer = player;
-        badge.textContent = 'VOZ: GEMINI';
-        badge.classList.add('badge-gold');
+        if (badge) {
+          badge.textContent = 'VOZ: GEMINI';
+          badge.classList.add('badge-gold');
+        }
         showTtsNote('');
 
         player.onerror = () => {
-          badge.textContent = 'VOZ: NAVEGADOR';
-          badge.classList.remove('badge-gold');
+          if (badge) {
+            badge.textContent = 'VOZ: NAVEGADOR';
+            badge.classList.remove('badge-gold');
+          }
           showTtsNote('Falha ao decodificar o áudio do Gemini. Usando voz do navegador.');
           speakBrowser(text);
         };
 
         player.play().catch((err) => {
           if (err && err.name === 'NotAllowedError') {
-            badge.textContent = 'VOZ: GEMINI (REOUVIR)';
-            badge.classList.add('badge-gold');
+            if (badge) {
+              badge.textContent = 'VOZ: GEMINI (REOUVIR)';
+              badge.classList.add('badge-gold');
+            }
             showTtsNote('Áudio do Gemini pronto! Toque em "Reouvir (EN)" para reproduzir.');
             return;
           }
-          badge.textContent = 'VOZ: NAVEGADOR';
-          badge.classList.remove('badge-gold');
+          if (badge) {
+            badge.textContent = 'VOZ: NAVEGADOR';
+            badge.classList.remove('badge-gold');
+          }
           showTtsNote('Erro ao reproduzir áudio do Gemini. Usando voz do navegador.');
           speakBrowser(text);
         });
@@ -1243,8 +1386,10 @@
       }
     }
 
-    badge.textContent = 'VOZ: NAVEGADOR';
-    badge.classList.remove('badge-gold');
+    if (badge) {
+      badge.textContent = 'VOZ: NAVEGADOR';
+      badge.classList.remove('badge-gold');
+    }
     if (audioPayload && audioPayload.reason) {
       showTtsNote('Voz do Gemini indisponível (' + audioPayload.reason + '). Usando voz do navegador.');
     } else {
@@ -1388,8 +1533,10 @@
     state.recInterval = null;
     state.isRecording = false;
     const btn = $('iv-rec-btn');
-    btn.classList.remove('recording');
-    btn.textContent = 'FALAR / ENVIAR';
+    if (btn) {
+      btn.classList.remove('recording');
+      btn.textContent = 'FALAR / ENVIAR';
+    }
     if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
       state.mediaRecorder._cancelled = Boolean(cancel);
       state.mediaRecorder.stop();
@@ -1651,22 +1798,22 @@
 
   function setReaderMode(mode) {
     state.readerMode = mode;
-    if (mode === 'hl' && !$('dict-popover').hidden) {
+    const pop = $('dict-popover');
+    if (mode === 'hl' && pop && !pop.hidden) {
       requestCloseDict();
     }
     renderActiveDoc();
   }
 
   function bindEvents() {
-    // Histórico nativo (voltar / gesto lateral)
     window.addEventListener('popstate', handlePopState);
 
-    // Atalhos de teclado (PC) e redimensionamento do Modo leitura
     window.addEventListener('keydown', (e) => {
       const tag = e.target && e.target.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const pop = $('dict-popover');
       if (e.key === 'Escape') {
-        if (!$('dict-popover').hidden) requestCloseDict();
+        if (pop && !pop.hidden) requestCloseDict();
         else if (state.bookOpen) requestCloseBookMode();
       } else if (state.bookOpen && e.key === 'ArrowRight') {
         goBookPage(state.bookPage + 1);
@@ -1682,45 +1829,60 @@
       resizeTimer = setTimeout(() => layoutBookPages(true), 120);
     });
 
-    // Auth
-    $('auth-toggle-url').addEventListener('click', () => {
-      $('auth-endpoint-wrap').hidden = !$('auth-endpoint-wrap').hidden;
+    // Auth e URL do servidor
+    on('auth-toggle-url', 'click', () => {
+      const wrap = $('auth-endpoint-wrap');
+      const toggle = $('auth-toggle-url');
+      if (!wrap) return;
+      wrap.hidden = !wrap.hidden;
+      if (toggle) {
+        toggle.textContent = wrap.hidden ? (state.endpoint ? 'Editar URL' : 'Configurar URL') : 'Fechar';
+      }
+      if (!wrap.hidden && $('auth-endpoint')) {
+        $('auth-endpoint').focus();
+      }
     });
-    $('auth-clear-url').addEventListener('click', () => {
+    on('auth-paste-url', 'click', pasteEndpointFromClipboard);
+    on('auth-save-url', 'click', () => {
+      const input = $('auth-endpoint');
+      saveEndpointValue(input ? input.value : '');
+    });
+    on('auth-clear-url', 'click', () => {
       state.endpoint = '';
       localStorage.removeItem(STORAGE_KEYS.endpoint);
-      $('auth-endpoint').value = '';
-      updateEndpointBadge();
+      if ($('auth-endpoint')) $('auth-endpoint').value = '';
+      updateEndpointBadge(true);
       showToast('URL removida deste navegador.');
     });
-    $('auth-keypad').addEventListener('click', (e) => {
+    on('auth-keypad', 'click', (e) => {
       const key = e.target.dataset && e.target.dataset.key;
       if (!key) return;
       const input = $('auth-pin');
+      if (!input) return;
       if (key === 'clear') input.value = '';
       else if (key === 'back') input.value = input.value.slice(0, -1);
       else if (input.value.length < 6) input.value += key;
     });
-    $('auth-pin').addEventListener('keydown', (e) => {
+    on('auth-pin', 'keydown', (e) => {
       if (e.key === 'Enter') handleLogin();
     });
-    $('auth-submit').addEventListener('click', handleLogin);
+    on('auth-submit', 'click', handleLogin);
 
     // Header HUD
-    $('hud-timer-toggle').addEventListener('click', toggleTimer);
-    $('hud-theme-btn').addEventListener('click', cycleTheme);
-    $('hud-lock-btn').addEventListener('click', () => lockSession());
+    on('hud-timer-toggle', 'click', toggleTimer);
+    on('hud-theme-btn', 'click', cycleTheme);
+    on('hud-lock-btn', 'click', () => lockSession());
 
     // Navegação inferior
-    $('nav-tabs').addEventListener('click', (e) => {
+    on('nav-tabs', 'click', (e) => {
       const btn = e.target.closest('.tab-btn');
       if (btn && btn.dataset.tab) switchTab(btn.dataset.tab);
     });
 
     // Painel
-    $('btn-go-interview').addEventListener('click', () => switchTab('interview'));
-    $('btn-go-reader').addEventListener('click', () => switchTab('reader'));
-    $('hud-save-settings').addEventListener('click', async () => {
+    on('btn-go-interview', 'click', () => switchTab('interview'));
+    on('btn-go-reader', 'click', () => switchTab('reader'));
+    on('hud-save-settings', 'click', async () => {
       const dailyGoalMin = Number($('hud-goal-input').value || 30);
       const currentWeek = Number($('hud-week-select').value || 1);
       try {
@@ -1735,81 +1897,82 @@
     });
 
     // Entrevista
-    $('iv-start-btn').addEventListener('click', startInterviewQuestion);
-    $('iv-finish-btn').addEventListener('click', finishInterviewSession);
-    $('iv-replay-btn').addEventListener('click', () => {
+    on('iv-start-btn', 'click', startInterviewQuestion);
+    on('iv-finish-btn', 'click', finishInterviewSession);
+    on('iv-replay-btn', 'click', () => {
       playServerAudioOrFallback(state.lastAudioPayload, state.lastSpokenText || state.currentQuestion);
     });
-    $('iv-rec-btn').addEventListener('click', toggleRecording);
-    $('iv-send-text-btn').addEventListener('click', sendTextFallback);
+    on('iv-rec-btn', 'click', toggleRecording);
+    on('iv-send-text-btn', 'click', sendTextFallback);
 
     // Leitor
-    $('rd-book-btn').addEventListener('click', openBookMode);
-    $('rd-gen-btn').addEventListener('click', generateReaderDoc);
-    $('rd-refresh-btn').addEventListener('click', () => loadReaderList(false));
-    $('rd-doc-select').addEventListener('change', (e) => {
+    on('rd-book-btn', 'click', openBookMode);
+    on('rd-gen-btn', 'click', generateReaderDoc);
+    on('rd-refresh-btn', 'click', () => loadReaderList(false));
+    on('rd-doc-select', 'change', (e) => {
       state.activeDocId = e.target.value;
       state.bookPage = 0;
       renderActiveDoc();
     });
-    $('rd-font-dec').addEventListener('click', () => applyReaderSize(state.readerSize - 2));
-    $('rd-font-inc').addEventListener('click', () => applyReaderSize(state.readerSize + 2));
-    $('rd-lang-en').addEventListener('click', () => setReaderLang('en'));
-    $('rd-lang-pt').addEventListener('click', () => setReaderLang('pt'));
-    $('rd-lang-both').addEventListener('click', () => setReaderLang('both'));
-    $('rd-mode-dict').addEventListener('click', () => setReaderMode('dict'));
-    $('rd-mode-hl').addEventListener('click', () => setReaderMode('hl'));
-    $('rd-hl-btn').addEventListener('click', () => addHighlight(window.getSelection().toString()));
-    $('rd-body-en').addEventListener('contextmenu', (e) => {
+    on('rd-font-dec', 'click', () => applyReaderSize(state.readerSize - 2));
+    on('rd-font-inc', 'click', () => applyReaderSize(state.readerSize + 2));
+    on('rd-lang-en', 'click', () => setReaderLang('en'));
+    on('rd-lang-pt', 'click', () => setReaderLang('pt'));
+    on('rd-lang-both', 'click', () => setReaderLang('both'));
+    on('rd-mode-dict', 'click', () => setReaderMode('dict'));
+    on('rd-mode-hl', 'click', () => setReaderMode('hl'));
+    on('rd-hl-btn', 'click', () => addHighlight(window.getSelection().toString()));
+    on('rd-body-en', 'contextmenu', (e) => {
       if (state.readerMode === 'dict') e.preventDefault();
     });
 
     // Modo leitura paginado
-    $('book-exit-btn').addEventListener('click', requestCloseBookMode);
-    $('book-font-dec').addEventListener('click', () => applyReaderSize(state.readerSize - 2));
-    $('book-font-inc').addEventListener('click', () => applyReaderSize(state.readerSize + 2));
-    $('book-lang-en').addEventListener('click', () => setReaderLang('en'));
-    $('book-lang-pt').addEventListener('click', () => setReaderLang('pt'));
-    $('book-lang-both').addEventListener('click', () => setReaderLang('both'));
-    $('book-mode-dict').addEventListener('click', () => setReaderMode('dict'));
-    $('book-mode-hl').addEventListener('click', () => setReaderMode('hl'));
-    $('book-hl-btn').addEventListener('click', () => addHighlight(window.getSelection().toString()));
-    $('book-theme-btn').addEventListener('click', cycleTheme);
-    $('book-prev-btn').addEventListener('click', () => goBookPage(state.bookPage - 1));
-    $('book-next-btn').addEventListener('click', () => goBookPage(state.bookPage + 1));
-    $('book-prev-edge').addEventListener('click', () => goBookPage(state.bookPage - 1));
-    $('book-next-edge').addEventListener('click', () => goBookPage(state.bookPage + 1));
-    $('book-columns').addEventListener('contextmenu', (e) => {
+    on('book-exit-btn', 'click', requestCloseBookMode);
+    on('book-font-dec', 'click', () => applyReaderSize(state.readerSize - 2));
+    on('book-font-inc', 'click', () => applyReaderSize(state.readerSize + 2));
+    on('book-lang-en', 'click', () => setReaderLang('en'));
+    on('book-lang-pt', 'click', () => setReaderLang('pt'));
+    on('book-lang-both', 'click', () => setReaderLang('both'));
+    on('book-mode-dict', 'click', () => setReaderMode('dict'));
+    on('book-mode-hl', 'click', () => setReaderMode('hl'));
+    on('book-hl-btn', 'click', () => addHighlight(window.getSelection().toString()));
+    on('book-theme-btn', 'click', cycleTheme);
+    on('book-prev-btn', 'click', () => goBookPage(state.bookPage - 1));
+    on('book-next-btn', 'click', () => goBookPage(state.bookPage + 1));
+    on('book-prev-edge', 'click', () => goBookPage(state.bookPage - 1));
+    on('book-next-edge', 'click', () => goBookPage(state.bookPage + 1));
+    on('book-columns', 'contextmenu', (e) => {
       if (state.readerMode === 'dict') e.preventDefault();
     });
-    $('book-viewport').addEventListener('scroll', () => {
-      if ($('book-viewport').scrollLeft !== 0) $('book-viewport').scrollLeft = 0;
+    on('book-viewport', 'scroll', () => {
+      const vp = $('book-viewport');
+      if (vp && vp.scrollLeft !== 0) vp.scrollLeft = 0;
     });
     bindBookSwipe();
 
     // Dicionário Popover
-    $('dict-close-btn').addEventListener('click', requestCloseDict);
-    $('dict-speak-btn').addEventListener('click', () => {
+    on('dict-close-btn', 'click', requestCloseDict);
+    on('dict-speak-btn', 'click', () => {
       if (state.activeDictEntry) speakBrowser(state.activeDictEntry.word);
     });
-    $('dict-hl-btn').addEventListener('click', () => {
+    on('dict-hl-btn', 'click', () => {
       if (state.activeDictEntry) addHighlight(state.activeDictEntry.word);
     });
-    $('dict-focus-btn').addEventListener('click', () => {
+    on('dict-focus-btn', 'click', () => {
       if (state.activeDictEntry) addFocusTerm(state.activeDictEntry.word);
     });
 
     // Fontes
-    $('src-file').addEventListener('change', handleSourceFile);
-    $('src-save-btn').addEventListener('click', handleSaveSource);
+    on('src-file', 'change', handleSourceFile);
+    on('src-save-btn', 'click', handleSaveSource);
 
     // Vídeos
-    $('vid-search-btn').addEventListener('click', () => openYouTubeSearch($('vid-search-input').value));
-    $('vid-search-input').addEventListener('keydown', (e) => {
+    on('vid-search-btn', 'click', () => openYouTubeSearch($('vid-search-input').value));
+    on('vid-search-input', 'keydown', (e) => {
       if (e.key === 'Enter') openYouTubeSearch($('vid-search-input').value);
     });
 
     // Relatório
-    $('rep-refresh-btn').addEventListener('click', refreshReport);
+    on('rep-refresh-btn', 'click', refreshReport);
   }
 })();
